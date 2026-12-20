@@ -1,0 +1,54 @@
+# Visual Studio / C# / .NET
+.vs/
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+build/
+out/
+
+# C / C++ compiled outputs
+*.obj
+*.o
+*.lib
+*.a
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+
+# CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+
+# External tools & AI models (never commit binaries >100MB)
+tools/ffmpeg.exe
+tools/ffprobe.exe
+tools/yt-dlp.exe
+models/*.bin
+models/*.gguf
+models/*.onnx
+
+# Test media & generated reports
+samples/*.mp4
+samples/*.mov
+samples/*.mkv
+samples/*.webm
+samples/*.wav
+exports/*.json
+exports/*.md
+exports/*.pdf
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
