@@ -20,6 +20,8 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     private LibVLCSharp.Shared.Media? _currentMedia;
     private long _lastUiDispatchTicks;
     private volatile bool _pauseAfterSeekRender;
+    private volatile bool _isEnded;
+    private long _pendingSeekMs = -1;
 
     [ObservableProperty]
     private double _positionSec;
@@ -48,7 +50,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         _mediaPlayer.Playing += OnPlaying;
         _mediaPlayer.Paused += OnPaused;
         _mediaPlayer.Stopped += OnStopped;
-        _mediaPlayer.EndReached += OnStopped;
+        _mediaPlayer.EndReached += OnEndReached;
         _mediaPlayer.LengthChanged += OnLengthChanged;
     }
 
@@ -60,6 +62,10 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         {
             return;
         }
+
+        _isEnded = false;
+        _pauseAfterSeekRender = false;
+        Interlocked.Exchange(ref _pendingSeekMs, -1);
 
         _mediaPlayer.Stop();
         _currentMedia?.Dispose();
@@ -87,12 +93,23 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         if (_mediaPlayer.IsPlaying)
         {
             _mediaPlayer.SetPause(true);
+            return;
         }
-        else
+
+        _pauseAfterSeekRender = false;
+        Interlocked.Exchange(ref _pendingSeekMs, -1);
+
+        // LibVLC enters VLCState.Ended at EOF; Stop() is required before Play() will restart.
+        if (_isEnded || _mediaPlayer.State == VLCState.Ended)
         {
-            _pauseAfterSeekRender = false;
-            _mediaPlayer.Play();
+            _isEnded = false;
+            PositionSec = 0.0;
+            UpdateTimeDisplay();
+            PositionUpdated?.Invoke(0.0);
+            _mediaPlayer.Stop();
         }
+
+        _mediaPlayer.Play();
     }
 
     public void SeekTo(TimeSpan position)
@@ -109,10 +126,16 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         }
         else
         {
-            // SPEC §3.5: if !IsPlaying, Play() then SetPause(true) after Playing event to render the frame.
+            // LibVLC ignores Time assignments while Stopped/Ended; apply seek once Playing fires.
+            if (_isEnded || _mediaPlayer.State == VLCState.Ended)
+            {
+                _isEnded = false;
+                _mediaPlayer.Stop();
+            }
+
+            Interlocked.Exchange(ref _pendingSeekMs, targetMs);
             _pauseAfterSeekRender = true;
             _mediaPlayer.Play();
-            _mediaPlayer.Time = targetMs;
         }
 
         PositionSec = targetMs / 1000.0;
@@ -122,17 +145,30 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     private void OnPlaying(object? sender, EventArgs e)
     {
-        if (_pauseAfterSeekRender)
+        _isEnded = false;
+        long seekMs = Interlocked.Exchange(ref _pendingSeekMs, -1);
+        bool pauseAfter = _pauseAfterSeekRender;
+        _pauseAfterSeekRender = false;
+
+        if (seekMs >= 0 || pauseAfter)
         {
-            _pauseAfterSeekRender = false;
+            // Never call LibVLC methods directly on its own event thread.
             Task.Run(async () =>
             {
-                await Task.Delay(60).ConfigureAwait(false);
-                _mediaPlayer.SetPause(true);
+                if (seekMs >= 0)
+                {
+                    _mediaPlayer.Time = seekMs;
+                }
+
+                if (pauseAfter)
+                {
+                    await Task.Delay(80).ConfigureAwait(false);
+                    _mediaPlayer.SetPause(true);
+                }
             });
         }
 
-        _dispatcher.BeginInvoke(() => IsPlaying = true);
+        _dispatcher.BeginInvoke(() => IsPlaying = !pauseAfter);
     }
 
     private void OnPaused(object? sender, EventArgs e)
@@ -142,6 +178,16 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     private void OnStopped(object? sender, EventArgs e)
     {
+        _isEnded = false;
+        _dispatcher.BeginInvoke(() => IsPlaying = false);
+    }
+
+    private void OnEndReached(object? sender, EventArgs e)
+    {
+        // Never call Stop()/Play() from LibVLC's EndReached event thread (causes deadlock).
+        _isEnded = true;
+        _pauseAfterSeekRender = false;
+        Interlocked.Exchange(ref _pendingSeekMs, -1);
         _dispatcher.BeginInvoke(() => IsPlaying = false);
     }
 
@@ -188,7 +234,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         _mediaPlayer.Playing -= OnPlaying;
         _mediaPlayer.Paused -= OnPaused;
         _mediaPlayer.Stopped -= OnStopped;
-        _mediaPlayer.EndReached -= OnStopped;
+        _mediaPlayer.EndReached -= OnEndReached;
         _mediaPlayer.LengthChanged -= OnLengthChanged;
         _mediaPlayer.Stop();
         _mediaPlayer.Dispose();

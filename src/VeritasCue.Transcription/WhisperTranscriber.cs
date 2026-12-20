@@ -27,6 +27,7 @@ public sealed class WhisperTranscriber : ITranscriber
     private readonly WhisperFactoryProvider _factoryProvider;
     private readonly IToolLocator _toolLocator;
     private readonly WhisperOptions _options;
+    private readonly SemaphoreSlim _transcribeGate = new(1, 1);
 
     public TranscriptionDiagnostics? LastDiagnostics { get; private set; }
 
@@ -49,68 +50,87 @@ public sealed class WhisperTranscriber : ITranscriber
         ArgumentException.ThrowIfNullOrWhiteSpace(wavPath);
         ArgumentNullException.ThrowIfNull(settings);
 
-        string modelPath = ResolveModelPath(settings.WhisperModel);
-        WhisperFactory factory = _factoryProvider.GetFactory(modelPath);
-        float[] samples = WavPcmReader.ReadMono16kFloatSamples(wavPath);
-
-        if (samples.Length == 0)
+        await _transcribeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            string modelPath = ResolveModelPath(settings.WhisperModel);
+            WhisperFactory factory = _factoryProvider.GetFactory(modelPath);
+            float[] samples = WavPcmReader.ReadMono16kFloatSamples(wavPath);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (samples.Length == 0)
+            {
+                return new Transcript(
+                    SchemaVersion: VeritasJson.SchemaVersion,
+                    DetectedLanguage: LanguageCode.Unknown,
+                    LanguageShare: new Dictionary<LanguageCode, double>(),
+                    CodeSwitchingDetected: false,
+                    ModelName: Path.GetFileName(modelPath),
+                    Segments: []);
+            }
+
+            int threads = ResolveThreadCount();
+            var segments = new List<TranscriptSegment>();
+            var counters = new DiagnosticsCounters();
+            var sw = Stopwatch.StartNew();
+
+            try
+            {
+                if (settings.LanguageMode == LanguageMode.AutoCodeSwitch)
+                {
+                    await TranscribeCodeSwitchingAsync(factory, samples, threads, segments, counters, progress, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    LanguageCode targetLanguage = await ResolveSingleLanguageAsync(factory, samples, settings.LanguageMode, threads, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    await TranscribeSpanAsync(
+                        factory,
+                        samples,
+                        offsetSec: 0.0,
+                        targetLanguage,
+                        threads,
+                        segments,
+                        counters,
+                        progress,
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Recreate WhisperFactory on the next run so any interrupted native state is cleanly discarded.
+                _factoryProvider.Invalidate(modelPath);
+                throw;
+            }
+
+            sw.Stop();
+            LastDiagnostics = new TranscriptionDiagnostics(
+                TotalSegments: segments.Count,
+                TotalRawTokens: counters.TotalRawTokens,
+                RawTokensWithReplacementChar: counters.RawTokensWithReplacementChar,
+                Utf8FallbackSegments: counters.Utf8FallbackSegments,
+                AudioDurationSec: samples.Length / (double)WavPcmReader.ExpectedSampleRate,
+                ElapsedSec: sw.Elapsed.TotalSeconds);
+
+            (LanguageCode primaryLang, IReadOnlyDictionary<LanguageCode, double> share, bool codeSwitching) =
+                ComputeLanguageStats(segments);
+
+            progress?.Report(1.0);
             return new Transcript(
                 SchemaVersion: VeritasJson.SchemaVersion,
-                DetectedLanguage: LanguageCode.Unknown,
-                LanguageShare: new Dictionary<LanguageCode, double>(),
-                CodeSwitchingDetected: false,
+                DetectedLanguage: primaryLang,
+                LanguageShare: share,
+                CodeSwitchingDetected: codeSwitching,
                 ModelName: Path.GetFileName(modelPath),
-                Segments: []);
+                Segments: segments);
         }
-
-        int threads = ResolveThreadCount();
-        var segments = new List<TranscriptSegment>();
-        var counters = new DiagnosticsCounters();
-        var sw = Stopwatch.StartNew();
-
-        if (settings.LanguageMode == LanguageMode.AutoCodeSwitch)
+        finally
         {
-            await TranscribeCodeSwitchingAsync(factory, samples, threads, segments, counters, progress, cancellationToken)
-                .ConfigureAwait(false);
+            _transcribeGate.Release();
         }
-        else
-        {
-            LanguageCode targetLanguage = await ResolveSingleLanguageAsync(factory, samples, settings.LanguageMode, threads)
-                .ConfigureAwait(false);
-
-            await TranscribeSpanAsync(
-                factory,
-                samples,
-                offsetSec: 0.0,
-                targetLanguage,
-                threads,
-                segments,
-                counters,
-                progress,
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        sw.Stop();
-        LastDiagnostics = new TranscriptionDiagnostics(
-            TotalSegments: segments.Count,
-            TotalRawTokens: counters.TotalRawTokens,
-            RawTokensWithReplacementChar: counters.RawTokensWithReplacementChar,
-            Utf8FallbackSegments: counters.Utf8FallbackSegments,
-            AudioDurationSec: samples.Length / (double)WavPcmReader.ExpectedSampleRate,
-            ElapsedSec: sw.Elapsed.TotalSeconds);
-
-        (LanguageCode primaryLang, IReadOnlyDictionary<LanguageCode, double> share, bool codeSwitching) =
-            ComputeLanguageStats(segments);
-
-        progress?.Report(1.0);
-        return new Transcript(
-            SchemaVersion: VeritasJson.SchemaVersion,
-            DetectedLanguage: primaryLang,
-            LanguageShare: share,
-            CodeSwitchingDetected: codeSwitching,
-            ModelName: Path.GetFileName(modelPath),
-            Segments: segments);
     }
 
     private async Task TranscribeCodeSwitchingAsync(
@@ -174,8 +194,10 @@ public sealed class WhisperTranscriber : ITranscriber
         WhisperFactory factory,
         float[] samples,
         LanguageMode mode,
-        int threads)
+        int threads,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (mode == LanguageMode.Bg)
         {
             return Task.FromResult(LanguageCode.Bg);
@@ -191,7 +213,9 @@ public sealed class WhisperTranscriber : ITranscriber
             .WithThreads(threads)
             .Build();
 
+        cancellationToken.ThrowIfCancellationRequested();
         (LanguageCode detected, _) = LanguageDetector.DetectBgOrEn(detector, samples);
+        cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(detected == LanguageCode.Unknown ? LanguageCode.Bg : detected);
     }
 
@@ -224,64 +248,72 @@ public sealed class WhisperTranscriber : ITranscriber
 
         await using WhisperProcessor processor = builder.Build();
 
-        await foreach (SegmentData seg in processor.ProcessAsync(audioSamples, cancellationToken).ConfigureAwait(false))
+        try
         {
-            string normalizedText = TextNormalizer.NormalizeNfc(seg.Text).Trim();
-            if (string.IsNullOrWhiteSpace(normalizedText))
+            await foreach (SegmentData seg in processor.ProcessAsync(audioSamples, cancellationToken).ConfigureAwait(false))
             {
-                continue;
-            }
-
-            double startSec = Math.Round(offsetSec + seg.Start.TotalSeconds, 3);
-            double endSec = Math.Round(offsetSec + Math.Max(seg.Start.TotalSeconds, seg.End.TotalSeconds), 3);
-            string segmentId = $"s{outputSegments.Count + 1:D4}";
-
-            // Override segment language by script ratio when > 70% Cyrillic or Latin (SPEC §6.5)
-            LanguageCode scriptLang = LanguageHeuristics.DetectByScriptRatio(normalizedText);
-            LanguageCode finalLang = scriptLang != LanguageCode.Unknown ? scriptLang : language;
-
-            TokenSlice[]? tokenSlices = seg.Tokens is { Length: > 0 }
-                ? seg.Tokens.Select(t => new TokenSlice(
-                    Text: t.Text ?? string.Empty,
-                    StartSec: offsetSec + (t.Start * 0.01),
-                    EndSec: offsetSec + (t.End * 0.01),
-                    Probability: t.Probability)).ToArray()
-                : null;
-
-            if (tokenSlices is not null)
-            {
-                counters.TotalRawTokens += tokenSlices.Length;
-                foreach (TokenSlice tok in tokenSlices)
+                cancellationToken.ThrowIfCancellationRequested();
+                string normalizedText = TextNormalizer.NormalizeNfc(seg.Text).Trim();
+                if (string.IsNullOrWhiteSpace(normalizedText))
                 {
-                    if (tok.Text.Contains(WordAssembler.ReplacementChar))
+                    continue;
+                }
+
+                double startSec = Math.Round(offsetSec + seg.Start.TotalSeconds, 3);
+                double endSec = Math.Round(offsetSec + Math.Max(seg.Start.TotalSeconds, seg.End.TotalSeconds), 3);
+                string segmentId = $"s{outputSegments.Count + 1:D4}";
+
+                // Override segment language by script ratio when > 70% Cyrillic or Latin (SPEC §6.5)
+                LanguageCode scriptLang = LanguageHeuristics.DetectByScriptRatio(normalizedText);
+                LanguageCode finalLang = scriptLang != LanguageCode.Unknown ? scriptLang : language;
+
+                TokenSlice[]? tokenSlices = seg.Tokens is { Length: > 0 }
+                    ? seg.Tokens.Select(t => new TokenSlice(
+                        Text: t.Text ?? string.Empty,
+                        StartSec: offsetSec + (t.Start * 0.01),
+                        EndSec: offsetSec + (t.End * 0.01),
+                        Probability: t.Probability)).ToArray()
+                    : null;
+
+                if (tokenSlices is not null)
+                {
+                    counters.TotalRawTokens += tokenSlices.Length;
+                    foreach (TokenSlice tok in tokenSlices)
                     {
-                        counters.RawTokensWithReplacementChar++;
+                        if (tok.Text.Contains(WordAssembler.ReplacementChar))
+                        {
+                            counters.RawTokensWithReplacementChar++;
+                        }
                     }
                 }
+
+                WordAssemblyResult wordResult = WordAssembler.Assemble(
+                    segmentId,
+                    normalizedText,
+                    startSec,
+                    endSec,
+                    seg.Probability,
+                    tokenSlices);
+
+                if (wordResult.UsedUtf8Fallback)
+                {
+                    counters.Utf8FallbackSegments++;
+                }
+
+                outputSegments.Add(new TranscriptSegment(
+                    Id: segmentId,
+                    StartSec: startSec,
+                    EndSec: endSec,
+                    Text: normalizedText,
+                    Language: finalLang,
+                    AvgProbability: seg.Probability,
+                    NoSpeechProbability: seg.NoSpeechProbability,
+                    Words: wordResult.Words));
             }
-
-            WordAssemblyResult wordResult = WordAssembler.Assemble(
-                segmentId,
-                normalizedText,
-                startSec,
-                endSec,
-                seg.Probability,
-                tokenSlices);
-
-            if (wordResult.UsedUtf8Fallback)
-            {
-                counters.Utf8FallbackSegments++;
-            }
-
-            outputSegments.Add(new TranscriptSegment(
-                Id: segmentId,
-                StartSec: startSec,
-                EndSec: endSec,
-                Text: normalizedText,
-                Language: finalLang,
-                AvgProbability: seg.Probability,
-                NoSpeechProbability: seg.NoSpeechProbability,
-                Words: wordResult.Words));
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
         }
     }
 

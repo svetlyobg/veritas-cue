@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Settings;
@@ -13,7 +12,8 @@ public sealed class WhisperFactoryProvider : IDisposable
     private static bool _runtimeConfigured;
 
     private readonly WhisperOptions _options;
-    private readonly ConcurrentDictionary<string, Lazy<WhisperFactory>> _factories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _factoryLock = new();
+    private readonly Dictionary<string, WhisperFactory> _factories = new(StringComparer.OrdinalIgnoreCase);
 
     public WhisperFactoryProvider(IOptions<WhisperOptions>? options = null)
     {
@@ -31,11 +31,38 @@ public sealed class WhisperFactoryProvider : IDisposable
 
         EnsureRuntimeConfigured();
 
-        Lazy<WhisperFactory> lazy = _factories.GetOrAdd(
-            fullPath,
-            path => new Lazy<WhisperFactory>(() => WhisperFactory.FromPath(path), LazyThreadSafetyMode.ExecutionAndPublication));
+        lock (_factoryLock)
+        {
+            if (_factories.TryGetValue(fullPath, out WhisperFactory? existing))
+            {
+                return existing;
+            }
 
-        return lazy.Value;
+            WhisperFactory created = WhisperFactory.FromPath(fullPath);
+            _factories[fullPath] = created;
+            return created;
+        }
+    }
+
+    public void Invalidate(string modelPath)
+    {
+        if (string.IsNullOrWhiteSpace(modelPath))
+        {
+            return;
+        }
+
+        string fullPath = Path.GetFullPath(modelPath);
+        WhisperFactory? removed = null;
+        lock (_factoryLock)
+        {
+            if (_factories.TryGetValue(fullPath, out WhisperFactory? existing))
+            {
+                removed = existing;
+                _factories.Remove(fullPath);
+            }
+        }
+
+        removed?.Dispose();
     }
 
     private void EnsureRuntimeConfigured()
@@ -72,13 +99,16 @@ public sealed class WhisperFactoryProvider : IDisposable
 
     public void Dispose()
     {
-        foreach (Lazy<WhisperFactory> lazy in _factories.Values)
+        List<WhisperFactory> toDispose;
+        lock (_factoryLock)
         {
-            if (lazy.IsValueCreated)
-            {
-                lazy.Value.Dispose();
-            }
+            toDispose = [.. _factories.Values];
+            _factories.Clear();
         }
-        _factories.Clear();
+
+        foreach (WhisperFactory factory in toDispose)
+        {
+            factory.Dispose();
+        }
     }
 }
