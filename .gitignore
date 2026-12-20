@@ -54,3 +54,19 @@ exports/*.pdf
 Thumbs.db
 *.log
 PROMPT.md
+
+# M0 additions (native builds, nested models, archives, test/publish outputs)
+native/whisper.cpp/src/
+native/bin/
+models/**/*.bin
+models/**/*.gguf
+models/**/*.onnx
+models/**/*.yaml
+!models/**/.gitkeep
+tools/*.exe
+tools/*.zip
+*.tmp
+TestResults/
+publish/
+artifacts/
+

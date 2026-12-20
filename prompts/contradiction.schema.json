@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "required": ["contradictions"],
+  "properties": {
+    "contradictions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claimIdA", "claimIdB", "explanation", "confidence", "type"],
+        "properties": {
+          "claimIdA": { "type": "string" },
+          "claimIdB": { "type": "string" },
+          "explanation": { "type": "string" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "type": { "enum": ["direct", "temporal", "quantitative", "factual-shift"] }
+        }
+      }
+    }
+  }
+}

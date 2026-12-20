@@ -1,0 +1,43 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Transcription -->
+    <PackageVersion Include="Whisper.net" Version="1.9.6" />
+    <PackageVersion Include="Whisper.net.Runtime" Version="1.9.6" />
+    <PackageVersion Include="Whisper.net.Runtime.Cuda" Version="1.9.6" />
+    <PackageVersion Include="Whisper.net.Runtime.Vulkan" Version="1.9.6" />
+
+    <!-- Acoustics -->
+    <PackageVersion Include="NAudio" Version="3.4.0" />
+    <PackageVersion Include="MathNet.Numerics" Version="5.0.0" />
+
+    <!-- Vision -->
+    <PackageVersion Include="OpenCvSharp4" Version="4.14.0.20261127" />
+    <PackageVersion Include="OpenCvSharp4.runtime.win" Version="4.14.0.20261127" />
+
+    <!-- Video / UI -->
+    <PackageVersion Include="LibVLCSharp" Version="3.10.2" />
+    <PackageVersion Include="LibVLCSharp.WPF" Version="3.10.2" />
+    <PackageVersion Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
+    <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageVersion Include="WPF-UI" Version="4.3.0" />
+
+    <!-- Hosting, DI, Configuration, Security -->
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Options.DataAnnotations" Version="10.0.16" />
+
+    <!-- Logging & CLI -->
+    <PackageVersion Include="Serilog.Extensions.Hosting" Version="10.0.0" />
+    <PackageVersion Include="Serilog.Sinks.File" Version="8.0.0" />
+    <PackageVersion Include="System.CommandLine" Version="3.0.1" />
+
+    <!-- Testing -->
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.0.2" />
+    <PackageVersion Include="FluentAssertions" Version="8.12.1" />
+  </ItemGroup>
+</Project>

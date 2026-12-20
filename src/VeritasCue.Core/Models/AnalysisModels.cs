@@ -1,0 +1,108 @@
+namespace VeritasCue.Core.Models;
+
+public sealed record BaselineStats(
+    double WindowStartSec,
+    double WindowEndSec,
+    double SpeechSec,
+    bool IsFallback,
+    double F0MedianHz,
+    double F0MadHz,
+    double RmsMedianDb,
+    double RmsMadDb,
+    double SyllablesPerSecMedian,
+    double SyllablesPerSecMad,
+    double PauseP95Sec,
+    double? BlinksPerMinute,
+    double? HeadMotionStdDeg);
+
+public sealed record AcousticFrameSummary(
+    double StartSec,
+    double EndSec,
+    double? F0MedianHz,
+    double? F0StdHz,
+    double RmsDb,
+    double SyllablesPerSec,
+    double VoicedRatio);
+
+public sealed record AcousticAnalysis(
+    string SchemaVersion,
+    double SnrDb,
+    IReadOnlyList<QualityFlag> Quality,
+    BaselineStats Baseline,
+    IReadOnlyList<AcousticFrameSummary> Windows,
+    IReadOnlyList<Cue> Cues);
+
+public sealed record VisionSample(
+    double TimeSec,
+    bool FaceFound,
+    double? Ear,
+    double? YawDeg,
+    double? PitchDeg,
+    double? RollDeg,
+    double? GazeX,
+    double? GazeY);
+
+public sealed record VisionAnalysis(
+    string SchemaVersion,
+    double SampleFps,
+    IReadOnlyList<QualityFlag> Quality,
+    double FaceCoverage,
+    IReadOnlyList<VisionSample> Samples,
+    IReadOnlyList<Cue> Cues);
+
+public sealed record Evidence(
+    string? SegmentId,
+    string? Quote,
+    IReadOnlyDictionary<string, double>? Metrics);
+
+public sealed record Cue(
+    string Id,
+    CueCategory Category,
+    CueSource Source,
+    Severity Severity,
+    double Confidence,
+    double StartSec,
+    double EndSec,
+    string Title,
+    string Explanation,
+    IReadOnlyList<Evidence> Evidence,
+    IReadOnlyList<string> RelatedCueIds);
+
+public sealed record Claim(
+    string Id,
+    string SegmentId,
+    string Text,
+    string? Subject,
+    string? TimeReference,
+    string? Place,
+    IReadOnlyList<string> Quantities);
+
+public sealed record LinguisticAnalysis(
+    string SchemaVersion,
+    string Provider,
+    string Model,
+    bool Completed,
+    IReadOnlyList<QualityFlag> Quality,
+    IReadOnlyList<Claim> Claims,
+    IReadOnlyList<Cue> Cues);
+
+public sealed record TimelineLane(
+    string Name,
+    string ColorHex,
+    IReadOnlyList<string> CueIds);
+
+public sealed record AnalysisReport(
+    string SchemaVersion,
+    string AppVersion,
+    DateTimeOffset CreatedUtc,
+    MediaSource Source,
+    MediaProbe Probe,
+    AnalysisSettings Settings,
+    Transcript Transcript,
+    AcousticAnalysis Acoustics,
+    VisionAnalysis? Vision,
+    LinguisticAnalysis? Linguistics,
+    IReadOnlyList<Cue> Cues,
+    IReadOnlyList<TimelineLane> Lanes,
+    IReadOnlyList<QualityFlag> Quality,
+    string Disclaimer);

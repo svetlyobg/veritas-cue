@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\VeritasCue.Core\VeritasCue.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Whisper.net" />
+    <PackageReference Include="Whisper.net.Runtime" />
+    <PackageReference Include="Whisper.net.Runtime.Cuda" Condition="'$(WhisperGpu)' == 'Cuda'" />
+    <PackageReference Include="Whisper.net.Runtime.Vulkan" Condition="'$(WhisperGpu)' == 'Vulkan'" />
+  </ItemGroup>
+</Project>

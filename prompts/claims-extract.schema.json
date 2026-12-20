@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "required": ["claims"],
+  "properties": {
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["segmentId", "text", "quantities"],
+        "properties": {
+          "segmentId": { "type": "string" },
+          "text": { "type": "string" },
+          "subject": { "type": ["string", "null"] },
+          "timeReference": { "type": ["string", "null"] },
+          "place": { "type": ["string", "null"] },
+          "quantities": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

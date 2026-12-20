@@ -1,0 +1,907 @@
+{
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "string"
+    },
+    "appVersion": {
+      "type": "string"
+    },
+    "createdUtc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "localFile",
+            "youTube"
+          ]
+        },
+        "originalInput": {
+          "type": "string"
+        },
+        "localPath": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uploader": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "videoId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "acquiredUtc": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "kind",
+        "originalInput",
+        "localPath",
+        "title",
+        "uploader",
+        "videoId",
+        "acquiredUtc"
+      ]
+    },
+    "probe": {
+      "type": "object",
+      "properties": {
+        "durationSec": {
+          "type": "number"
+        },
+        "hasAudio": {
+          "type": "boolean"
+        },
+        "hasVideo": {
+          "type": "boolean"
+        },
+        "videoCodec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "height": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fps": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "audioCodec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "audioSampleRate": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "audioChannels": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "durationSec",
+        "hasAudio",
+        "hasVideo",
+        "videoCodec",
+        "width",
+        "height",
+        "fps",
+        "audioCodec",
+        "audioSampleRate",
+        "audioChannels"
+      ]
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "languageMode": {
+          "enum": [
+            "auto",
+            "autoCodeSwitch",
+            "bg",
+            "en"
+          ]
+        },
+        "whisperModel": {
+          "type": "string"
+        },
+        "denoise": {
+          "type": "boolean"
+        },
+        "enableVision": {
+          "type": "boolean"
+        },
+        "enableLlm": {
+          "type": "boolean"
+        },
+        "baselineSec": {
+          "type": "number"
+        },
+        "subjectRanges": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "startSec": {
+                "type": "number"
+              },
+              "endSec": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "startSec",
+              "endSec"
+            ]
+          }
+        },
+        "llm": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "endpoint": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "temperature": {
+              "type": "number"
+            },
+            "numCtx": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "provider",
+            "endpoint",
+            "model",
+            "temperature",
+            "numCtx"
+          ]
+        },
+        "thresholds": {
+          "type": "object",
+          "properties": {
+            "pitchRobustZ": {
+              "type": "number",
+              "default": 3
+            },
+            "energyRobustZ": {
+              "type": "number",
+              "default": 3
+            },
+            "rateRobustZ": {
+              "type": "number",
+              "default": 2.5
+            },
+            "minPauseSec": {
+              "type": "number",
+              "default": 0.7
+            },
+            "pauseVsBaselineFactor": {
+              "type": "number",
+              "default": 1.5
+            },
+            "blinkRateRobustZ": {
+              "type": "number",
+              "default": 2.5
+            },
+            "gazeShiftDeg": {
+              "type": "number",
+              "default": 15
+            },
+            "headMotionRobustZ": {
+              "type": "number",
+              "default": 3
+            },
+            "llmMinConfidence": {
+              "type": "number",
+              "default": 0.6
+            },
+            "llmMaxCuesPerWindow": {
+              "type": "integer",
+              "default": 4
+            }
+          }
+        }
+      },
+      "required": [
+        "languageMode",
+        "whisperModel",
+        "denoise",
+        "enableVision",
+        "enableLlm",
+        "baselineSec",
+        "subjectRanges",
+        "llm",
+        "thresholds"
+      ]
+    },
+    "transcript": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "string"
+        },
+        "detectedLanguage": {
+          "enum": [
+            "unknown",
+            "bg",
+            "en"
+          ]
+        },
+        "languageShare": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "codeSwitchingDetected": {
+          "type": "boolean"
+        },
+        "modelName": {
+          "type": "string"
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "startSec": {
+                "type": "number"
+              },
+              "endSec": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              },
+              "language": {
+                "enum": [
+                  "unknown",
+                  "bg",
+                  "en"
+                ]
+              },
+              "avgProbability": {
+                "type": "number"
+              },
+              "noSpeechProbability": {
+                "type": "number"
+              },
+              "words": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "startSec": {
+                      "type": "number"
+                    },
+                    "endSec": {
+                      "type": "number"
+                    },
+                    "probability": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "text",
+                    "startSec",
+                    "endSec",
+                    "probability"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "startSec",
+              "endSec",
+              "text",
+              "language",
+              "avgProbability",
+              "noSpeechProbability",
+              "words"
+            ]
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "detectedLanguage",
+        "languageShare",
+        "codeSwitchingDetected",
+        "modelName",
+        "segments"
+      ]
+    },
+    "acoustics": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "string"
+        },
+        "snrDb": {
+          "type": "number"
+        },
+        "quality": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "ok",
+              "lowSnr",
+              "clipping",
+              "noSpeech",
+              "shortBaseline",
+              "noFace",
+              "multipleFaces",
+              "multipleSpeakersSuspected",
+              "lowAsrConfidence",
+              "llmUnavailable"
+            ]
+          }
+        },
+        "baseline": {
+          "type": "object",
+          "properties": {
+            "windowStartSec": {
+              "type": "number"
+            },
+            "windowEndSec": {
+              "type": "number"
+            },
+            "speechSec": {
+              "type": "number"
+            },
+            "isFallback": {
+              "type": "boolean"
+            },
+            "f0MedianHz": {
+              "type": "number"
+            },
+            "f0MadHz": {
+              "type": "number"
+            },
+            "rmsMedianDb": {
+              "type": "number"
+            },
+            "rmsMadDb": {
+              "type": "number"
+            },
+            "syllablesPerSecMedian": {
+              "type": "number"
+            },
+            "syllablesPerSecMad": {
+              "type": "number"
+            },
+            "pauseP95Sec": {
+              "type": "number"
+            },
+            "blinksPerMinute": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "headMotionStdDeg": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "windowStartSec",
+            "windowEndSec",
+            "speechSec",
+            "isFallback",
+            "f0MedianHz",
+            "f0MadHz",
+            "rmsMedianDb",
+            "rmsMadDb",
+            "syllablesPerSecMedian",
+            "syllablesPerSecMad",
+            "pauseP95Sec",
+            "blinksPerMinute",
+            "headMotionStdDeg"
+          ]
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startSec": {
+                "type": "number"
+              },
+              "endSec": {
+                "type": "number"
+              },
+              "f0MedianHz": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "f0StdHz": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rmsDb": {
+                "type": "number"
+              },
+              "syllablesPerSec": {
+                "type": "number"
+              },
+              "voicedRatio": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "startSec",
+              "endSec",
+              "f0MedianHz",
+              "f0StdHz",
+              "rmsDb",
+              "syllablesPerSec",
+              "voicedRatio"
+            ]
+          }
+        },
+        "cues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "category": {
+                "enum": [
+                  "vocalPitch",
+                  "vocalEnergy",
+                  "pause",
+                  "speechRate",
+                  "blink",
+                  "gaze",
+                  "headMovement",
+                  "hedging",
+                  "evasive",
+                  "deflection",
+                  "pronounShift",
+                  "tenseShift",
+                  "contradiction"
+                ]
+              },
+              "source": {
+                "enum": [
+                  "acoustic",
+                  "vision",
+                  "llm",
+                  "lexicon"
+                ]
+              },
+              "severity": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "confidence": {
+                "type": "number"
+              },
+              "startSec": {
+                "type": "number"
+              },
+              "endSec": {
+                "type": "number"
+              },
+              "title": {
+                "type": "string"
+              },
+              "explanation": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "segmentId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "quote": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "metrics": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "required": [
+                    "segmentId",
+                    "quote",
+                    "metrics"
+                  ]
+                }
+              },
+              "relatedCueIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "category",
+              "source",
+              "severity",
+              "confidence",
+              "startSec",
+              "endSec",
+              "title",
+              "explanation",
+              "evidence",
+              "relatedCueIds"
+            ]
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "snrDb",
+        "quality",
+        "baseline",
+        "windows",
+        "cues"
+      ]
+    },
+    "vision": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "string"
+        },
+        "sampleFps": {
+          "type": "number"
+        },
+        "quality": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "ok",
+              "lowSnr",
+              "clipping",
+              "noSpeech",
+              "shortBaseline",
+              "noFace",
+              "multipleFaces",
+              "multipleSpeakersSuspected",
+              "lowAsrConfidence",
+              "llmUnavailable"
+            ]
+          }
+        },
+        "faceCoverage": {
+          "type": "number"
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "timeSec": {
+                "type": "number"
+              },
+              "faceFound": {
+                "type": "boolean"
+              },
+              "ear": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "yawDeg": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "pitchDeg": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rollDeg": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "gazeX": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "gazeY": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "timeSec",
+              "faceFound",
+              "ear",
+              "yawDeg",
+              "pitchDeg",
+              "rollDeg",
+              "gazeX",
+              "gazeY"
+            ]
+          }
+        },
+        "cues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/properties/acoustics/properties/cues/items"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "sampleFps",
+        "quality",
+        "faceCoverage",
+        "samples",
+        "cues"
+      ]
+    },
+    "linguistics": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "quality": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "ok",
+              "lowSnr",
+              "clipping",
+              "noSpeech",
+              "shortBaseline",
+              "noFace",
+              "multipleFaces",
+              "multipleSpeakersSuspected",
+              "lowAsrConfidence",
+              "llmUnavailable"
+            ]
+          }
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "segmentId": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "subject": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timeReference": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "place": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quantities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "segmentId",
+              "text",
+              "subject",
+              "timeReference",
+              "place",
+              "quantities"
+            ]
+          }
+        },
+        "cues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/properties/acoustics/properties/cues/items"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "provider",
+        "model",
+        "completed",
+        "quality",
+        "claims",
+        "cues"
+      ]
+    },
+    "cues": {
+      "type": "array",
+      "items": {
+        "$ref": "#/properties/acoustics/properties/cues/items"
+      }
+    },
+    "lanes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "colorHex": {
+            "type": "string"
+          },
+          "cueIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "colorHex",
+          "cueIds"
+        ]
+      }
+    },
+    "quality": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "ok",
+          "lowSnr",
+          "clipping",
+          "noSpeech",
+          "shortBaseline",
+          "noFace",
+          "multipleFaces",
+          "multipleSpeakersSuspected",
+          "lowAsrConfidence",
+          "llmUnavailable"
+        ]
+      }
+    },
+    "disclaimer": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "appVersion",
+    "createdUtc",
+    "source",
+    "probe",
+    "settings",
+    "transcript",
+    "acoustics",
+    "vision",
+    "linguistics",
+    "cues",
+    "lanes",
+    "quality",
+    "disclaimer"
+  ]
+}
