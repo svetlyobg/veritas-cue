@@ -38,7 +38,7 @@
       "group": "whisper",
       "modelKey": "large-v3-turbo-q5_0",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
-      "sha256": null,
+      "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
       "extractFrom": null,
       "target": "models/whisper/ggml-large-v3-turbo-q5_0.bin"
     },
@@ -47,7 +47,7 @@
       "group": "whisper",
       "modelKey": "large-v3-turbo",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
-      "sha256": null,
+      "sha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
       "extractFrom": null,
       "target": "models/whisper/ggml-large-v3-turbo.bin"
     },
@@ -56,7 +56,7 @@
       "group": "whisper",
       "modelKey": "medium",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
-      "sha256": null,
+      "sha256": "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
       "extractFrom": null,
       "target": "models/whisper/ggml-medium.bin"
     },
@@ -64,7 +64,7 @@
       "name": "face_detection_yunet",
       "group": "vision",
       "url": "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
-      "sha256": null,
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
       "extractFrom": null,
       "target": "models/vision/face_detection_yunet_2023mar.onnx"
     },
@@ -72,7 +72,7 @@
       "name": "lbfmodel",
       "group": "vision",
       "url": "https://raw.githubusercontent.com/kurnianggoro/GSOC2017/master/data/lbfmodel.yaml",
-      "sha256": null,
+      "sha256": "70dd8b1657c42d1595d6bd13d97d932877b3bed54a95d3c4733a0f740d1fd66b",
       "extractFrom": null,
       "target": "models/vision/lbfmodel.yaml"
     }

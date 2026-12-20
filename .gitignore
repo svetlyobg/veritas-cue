@@ -54,6 +54,7 @@ exports/*.pdf
 Thumbs.db
 *.log
 PROMPT.md
+.agents/
 
 # M0 additions (native builds, nested models, archives, test/publish outputs)
 native/whisper.cpp/src/
