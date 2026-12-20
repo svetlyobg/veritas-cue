@@ -34,6 +34,7 @@ Makefile
 tools/ffmpeg.exe
 tools/ffprobe.exe
 tools/yt-dlp.exe
+tools/deno.exe
 models/*.bin
 models/*.gguf
 models/*.onnx
