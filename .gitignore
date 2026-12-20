@@ -52,3 +52,4 @@ exports/*.pdf
 .DS_Store
 Thumbs.db
 *.log
+PROMPT.md
