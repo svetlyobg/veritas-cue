@@ -2,6 +2,7 @@ using System.CommandLine;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using VeritasCue.Acoustics;
 using VeritasCue.Core.Abstractions;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Models;
@@ -31,6 +32,7 @@ public static class Program
         builder.Services.AddSingleton(_ => new JobStore());
         builder.Services.AddVeritasMedia();
         builder.Services.AddVeritasTranscription();
+        builder.Services.AddVeritasAcoustics();
         builder.Services.AddSingleton<AnalysisPipeline>();
 
         using IHost host = builder.Build();
@@ -128,8 +130,8 @@ public static class Program
 
             try
             {
-                TranscriptionPipelineResult result = await pipeline
-                    .RunThroughTranscriptionAsync(input, settings, progress, cancellationToken)
+                AcousticsPipelineResult result = await pipeline
+                    .RunThroughAcousticsAsync(input, settings, progress, cancellationToken)
                     .ConfigureAwait(false);
 
                 string srtPath = Path.Combine(result.JobDirectory, "transcript.srt");
@@ -143,6 +145,7 @@ public static class Program
                 }
 
                 int wordCount = result.Transcript.Segments.Sum(s => s.Words.Count);
+                BaselineStats bl = result.Acoustics.Baseline;
                 Console.WriteLine($"JobId:      {result.JobId}");
                 Console.WriteLine($"Source:     {result.Source.LocalPath} ({result.Source.Kind})");
                 Console.WriteLine($"Duration:   {result.Probe.DurationSec:0.###} s");
@@ -155,8 +158,13 @@ public static class Program
                 }
                 Console.WriteLine($"Language:   {result.Transcript.DetectedLanguage} (code-switching: {result.Transcript.CodeSwitchingDetected})");
                 Console.WriteLine($"Transcript: {result.Transcript.Segments.Count} segments, {wordCount} words");
+                Console.WriteLine($"Acoustics:  SNR {result.Acoustics.SnrDb:0.0} dB, quality=[{string.Join(", ", result.Acoustics.Quality)}], cues={result.Acoustics.Cues.Count}");
+                Console.WriteLine($"Baseline:   [{bl.WindowStartSec:0.0}-{bl.WindowEndSec:0.0}s] speech={bl.SpeechSec:0.0}s fallback={bl.IsFallback} F0={bl.F0MedianHz:0.0}±{bl.F0MadHz:0.0} Hz RMS={bl.RmsMedianDb:0.0}±{bl.RmsMadDb:0.0} dB rate={bl.SyllablesPerSecMedian:0.00} syl/s pauseP95={bl.PauseP95Sec:0.00}s");
                 Console.WriteLine($"JSON:       {result.TranscriptJsonPath}");
+                Console.WriteLine($"Acoustics:  {result.AcousticsJsonPath}");
                 Console.WriteLine($"SRT:        {srtPath}");
+
+                PrintCueTable(result.Acoustics.Cues);
 
                 return ExitOk;
             }
@@ -203,6 +211,24 @@ public static class Program
         });
 
         return analyzeCmd;
+    }
+
+    private static void PrintCueTable(IReadOnlyList<Cue> cues)
+    {
+        Console.WriteLine();
+        if (cues.Count == 0)
+        {
+            Console.WriteLine("Cues: none detected.");
+            return;
+        }
+
+        Console.WriteLine("ID      Time            Category      Sev     Conf  Title");
+        Console.WriteLine("------  --------------  ------------  ------  ----  ----------------------------------------");
+        foreach (Cue c in cues)
+        {
+            string range = $"{c.StartSec,6:0.0}-{c.EndSec,-6:0.0}s";
+            Console.WriteLine($"{c.Id,-6}  {range,-14}  {c.Category,-12}  {c.Severity,-6}  {c.Confidence:0.00}  {c.Title}");
+        }
     }
 
     private static Command BuildDoctorCommand(IServiceProvider services)

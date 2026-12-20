@@ -21,6 +21,17 @@ public sealed record TranscriptionPipelineResult(
     Transcript Transcript,
     string TranscriptJsonPath);
 
+public sealed record AcousticsPipelineResult(
+    string JobId,
+    string JobDirectory,
+    MediaSource Source,
+    MediaProbe Probe,
+    ExtractedAudio Audio,
+    Transcript Transcript,
+    string TranscriptJsonPath,
+    AcousticAnalysis Acoustics,
+    string AcousticsJsonPath);
+
 public sealed class AnalysisPipeline
 {
     public const string SourceArtifact = "source.json";
@@ -28,6 +39,7 @@ public sealed class AnalysisPipeline
     public const string RawWavArtifact = "audio.wav";
     public const string DenoisedWavArtifact = "audio-denoised.wav";
     public const string TranscriptArtifact = "transcript.json";
+    public const string AcousticsArtifact = "acoustics.json";
 
     private readonly IMediaAcquirer _mediaAcquirer;
     private readonly IMediaProbe _mediaProbe;
@@ -35,6 +47,7 @@ public sealed class AnalysisPipeline
     private readonly JobStore _jobStore;
     private readonly ITranscriber? _transcriber;
     private readonly IToolLocator? _toolLocator;
+    private readonly IAcousticAnalyzer? _acousticAnalyzer;
 
     public AnalysisPipeline(
         IMediaAcquirer mediaAcquirer,
@@ -42,7 +55,8 @@ public sealed class AnalysisPipeline
         IAudioExtractor audioExtractor,
         JobStore jobStore,
         ITranscriber? transcriber = null,
-        IToolLocator? toolLocator = null)
+        IToolLocator? toolLocator = null,
+        IAcousticAnalyzer? acousticAnalyzer = null)
     {
         _mediaAcquirer = mediaAcquirer;
         _mediaProbe = mediaProbe;
@@ -50,6 +64,7 @@ public sealed class AnalysisPipeline
         _jobStore = jobStore;
         _transcriber = transcriber;
         _toolLocator = toolLocator;
+        _acousticAnalyzer = acousticAnalyzer;
     }
 
     public Task<MediaPipelineResult> RunMediaStagesAsync(
@@ -61,18 +76,139 @@ public sealed class AnalysisPipeline
         return RunMediaStagesInternalAsync(input, settings, stageCount: 3, progress, cancellationToken);
     }
 
-    public async Task<TranscriptionPipelineResult> RunThroughTranscriptionAsync(
+    public Task<TranscriptionPipelineResult> RunThroughTranscriptionAsync(
         string input,
         AnalysisSettings settings,
         IProgress<PipelineProgress>? progress = null,
         CancellationToken cancellationToken = default)
+    {
+        return RunThroughTranscriptionInternalAsync(input, settings, stageCount: 4, progress, cancellationToken);
+    }
+
+    public async Task<AcousticsPipelineResult> RunThroughAcousticsAsync(
+        string input,
+        AnalysisSettings settings,
+        IProgress<PipelineProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (_acousticAnalyzer is null)
+        {
+            throw new InvalidOperationException("IAcousticAnalyzer is not registered in AnalysisPipeline.");
+        }
+
+        const int stageCount = 5;
+        TranscriptionPipelineResult trn = await RunThroughTranscriptionInternalAsync(
+            input,
+            settings,
+            stageCount,
+            progress,
+            cancellationToken).ConfigureAwait(false);
+
+        string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
+        long? modelSizeBytes = TryGetWhisperModelSize(settings.WhisperModel);
+        var hashContext = new StageHashContext(WhisperModelSizeBytes: modelSizeBytes);
+        string acousticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, settings, hashContext);
+
+        var stages = new Dictionary<PipelineStage, StageRecord>();
+        JobManifest? existing = await _jobStore.LoadManifestAsync(trn.JobId, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            foreach (StageRecord rec in existing.Stages)
+            {
+                stages[rec.Stage] = rec;
+            }
+        }
+
+        try
+        {
+            AcousticAnalysis? acoustics = null;
+            if (CanResume(stages, PipelineStage.Acoustics, acousticsHash, trn.JobDirectory, AcousticsArtifact))
+            {
+                acoustics = await _jobStore.ReadArtifactAsync(
+                    trn.JobId,
+                    AcousticsArtifact,
+                    VeritasJson.Context.AcousticAnalysis,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (acoustics is null)
+            {
+                await MarkStageAsync(
+                    trn.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Acoustics,
+                    StageStatus.Running,
+                    AcousticsArtifact,
+                    acousticsHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+
+                var stageProgress = CreateStageProgress(progress, PipelineStage.Acoustics, 4, stageCount, "Analyzing acoustic cues...");
+                // Always analyze raw WAV (never denoised) per SPEC §6.6
+                acoustics = await _acousticAnalyzer.AnalyzeAsync(
+                    trn.Audio.RawWavPath,
+                    trn.Transcript,
+                    settings,
+                    stageProgress,
+                    cancellationToken).ConfigureAwait(false);
+
+                await _jobStore.WriteArtifactAsync(
+                    trn.JobId,
+                    AcousticsArtifact,
+                    acoustics,
+                    VeritasJson.Context.AcousticAnalysis,
+                    cancellationToken).ConfigureAwait(false);
+
+                await MarkStageAsync(
+                    trn.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Acoustics,
+                    StageStatus.Completed,
+                    AcousticsArtifact,
+                    acousticsHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                progress?.Report(new PipelineProgress(PipelineStage.Acoustics, 4, stageCount, 1.0, "Resumed acoustic analysis."));
+            }
+
+            string acousticsPath = Path.Combine(trn.JobDirectory, AcousticsArtifact);
+            return new AcousticsPipelineResult(
+                trn.JobId,
+                trn.JobDirectory,
+                trn.Source,
+                trn.Probe,
+                trn.Audio,
+                trn.Transcript,
+                trn.TranscriptJsonPath,
+                acoustics,
+                acousticsPath);
+        }
+        catch (OperationCanceledException)
+        {
+            await HandleCancellationAsync(trn.JobId, input, overallSettingsHash, stages).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<TranscriptionPipelineResult> RunThroughTranscriptionInternalAsync(
+        string input,
+        AnalysisSettings settings,
+        int stageCount,
+        IProgress<PipelineProgress>? progress,
+        CancellationToken cancellationToken)
     {
         if (_transcriber is null)
         {
             throw new InvalidOperationException("ITranscriber is not registered in AnalysisPipeline.");
         }
 
-        const int stageCount = 4;
         MediaPipelineResult media = await RunMediaStagesInternalAsync(
             input,
             settings,
