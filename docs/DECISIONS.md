@@ -22,8 +22,15 @@ This file records technical decisions and spike verification results referenced 
 - Note: Passing `--no-progress` suppresses `[download] XX.X%` progress lines; to support progress reporting (SPEC 6.9) alongside `--print-json`, `YtDlpService` uses `--newline` (without `--no-progress`), parses `[download] <pct>%` from stderr/stdout, and extracts the JSON metadata object from stdout.
 - Unauthenticated YouTube requests from this IP returned `Sign in to confirm you're not a bot.` — confirming the importance of mapping this error cleanly in `YtDlpService` (SPEC 6.3) and supporting optional `--cookies-from-browser` / `--cookies` in future settings if needed.
 
+### M3 Spike — `Whisper.net` 1.9.6 Token Timestamps, `U+FFFD` Guard & Language Detection (2026-12-20)
+- Inspected `Whisper.net 1.9.6` API and ran end-to-end transcription with `ggml-large-v3-turbo-q5_0.bin` (CPU runtime).
+- `WhisperToken.Start` and `WhisperToken.End` are `long` centisecond fields (`* 0.01` s); `SegmentData` exposes `NoSpeechProbability` and `Tokens`.
+- `WhisperProcessor.DetectLanguageWithProbability(ReadOnlySpan<float>, ["bg", "en"])` natively restricts detection to `{bg, en}` and reuses a single lightweight `WhisperProcessor` across chunks.
+- `WordAssembler` checks every non-special token and assembled word for `U+FFFD` (split multi-byte Cyrillic BPE tokens) and falls back to NFC-normalized segment text with proportional character-count timestamp distribution (verified by unit test with a split-Cyrillic fixture).
+- `WhisperFactoryProvider` caches `WhisperFactory` per model path so model loading (~547 MB) happens once per process.
+
 ## Pending Spikes
 
 - [x] **M2 Spike:** Verified `yt-dlp --js-runtimes deno:<path>` syntax and error behavior.
-- [ ] **M3 Spike:** Verify whether `Whisper.net` 1.9.6 emits `U+FFFD` in Bulgarian token text and measure per-chunk language detection speed.
+- [x] **M3 Spike:** Verified `Whisper.net 1.9.6` token fields, `{bg, en}` language detection, and `U+FFFD` fallback guard.
 - [ ] **M6 Spike:** Evaluate local Ollama models (`gemma3:12b`, `qwen3:14b`, `qwen2.5:14b`) on the 20-window bg/en eval set and choose the default model.

@@ -12,35 +12,170 @@ public sealed record MediaPipelineResult(
     MediaProbe Probe,
     ExtractedAudio Audio);
 
+public sealed record TranscriptionPipelineResult(
+    string JobId,
+    string JobDirectory,
+    MediaSource Source,
+    MediaProbe Probe,
+    ExtractedAudio Audio,
+    Transcript Transcript,
+    string TranscriptJsonPath);
+
 public sealed class AnalysisPipeline
 {
     public const string SourceArtifact = "source.json";
     public const string ProbeArtifact = "probe.json";
     public const string RawWavArtifact = "audio.wav";
     public const string DenoisedWavArtifact = "audio-denoised.wav";
+    public const string TranscriptArtifact = "transcript.json";
 
     private readonly IMediaAcquirer _mediaAcquirer;
     private readonly IMediaProbe _mediaProbe;
     private readonly IAudioExtractor _audioExtractor;
     private readonly JobStore _jobStore;
+    private readonly ITranscriber? _transcriber;
+    private readonly IToolLocator? _toolLocator;
 
     public AnalysisPipeline(
         IMediaAcquirer mediaAcquirer,
         IMediaProbe mediaProbe,
         IAudioExtractor audioExtractor,
-        JobStore jobStore)
+        JobStore jobStore,
+        ITranscriber? transcriber = null,
+        IToolLocator? toolLocator = null)
     {
         _mediaAcquirer = mediaAcquirer;
         _mediaProbe = mediaProbe;
         _audioExtractor = audioExtractor;
         _jobStore = jobStore;
+        _transcriber = transcriber;
+        _toolLocator = toolLocator;
     }
 
-    public async Task<MediaPipelineResult> RunMediaStagesAsync(
+    public Task<MediaPipelineResult> RunMediaStagesAsync(
         string input,
         AnalysisSettings settings,
         IProgress<PipelineProgress>? progress = null,
         CancellationToken cancellationToken = default)
+    {
+        return RunMediaStagesInternalAsync(input, settings, stageCount: 3, progress, cancellationToken);
+    }
+
+    public async Task<TranscriptionPipelineResult> RunThroughTranscriptionAsync(
+        string input,
+        AnalysisSettings settings,
+        IProgress<PipelineProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (_transcriber is null)
+        {
+            throw new InvalidOperationException("ITranscriber is not registered in AnalysisPipeline.");
+        }
+
+        const int stageCount = 4;
+        MediaPipelineResult media = await RunMediaStagesInternalAsync(
+            input,
+            settings,
+            stageCount,
+            progress,
+            cancellationToken).ConfigureAwait(false);
+
+        string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
+        long? modelSizeBytes = TryGetWhisperModelSize(settings.WhisperModel);
+        var hashContext = new StageHashContext(WhisperModelSizeBytes: modelSizeBytes);
+        string transcribeHash = JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, settings, hashContext);
+
+        var stages = new Dictionary<PipelineStage, StageRecord>();
+        JobManifest? existing = await _jobStore.LoadManifestAsync(media.JobId, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            foreach (StageRecord rec in existing.Stages)
+            {
+                stages[rec.Stage] = rec;
+            }
+        }
+
+        try
+        {
+            Transcript? transcript = null;
+            if (CanResume(stages, PipelineStage.Transcribe, transcribeHash, media.JobDirectory, TranscriptArtifact))
+            {
+                transcript = await _jobStore.ReadArtifactAsync(
+                    media.JobId,
+                    TranscriptArtifact,
+                    VeritasJson.Context.Transcript,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (transcript is null)
+            {
+                await MarkStageAsync(
+                    media.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Transcribe,
+                    StageStatus.Running,
+                    TranscriptArtifact,
+                    transcribeHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+
+                string wavForAsr = settings.Denoise && !string.IsNullOrWhiteSpace(media.Audio.DenoisedWavPath)
+                    ? media.Audio.DenoisedWavPath
+                    : media.Audio.RawWavPath;
+
+                var stageProgress = CreateStageProgress(progress, PipelineStage.Transcribe, 3, stageCount, "Transcribing speech...");
+                transcript = await _transcriber.TranscribeAsync(wavForAsr, settings, stageProgress, cancellationToken)
+                    .ConfigureAwait(false);
+
+                await _jobStore.WriteArtifactAsync(
+                    media.JobId,
+                    TranscriptArtifact,
+                    transcript,
+                    VeritasJson.Context.Transcript,
+                    cancellationToken).ConfigureAwait(false);
+
+                await MarkStageAsync(
+                    media.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Transcribe,
+                    StageStatus.Completed,
+                    TranscriptArtifact,
+                    transcribeHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                progress?.Report(new PipelineProgress(PipelineStage.Transcribe, 3, stageCount, 1.0, "Resumed transcript."));
+            }
+
+            string transcriptPath = Path.Combine(media.JobDirectory, TranscriptArtifact);
+            return new TranscriptionPipelineResult(
+                media.JobId,
+                media.JobDirectory,
+                media.Source,
+                media.Probe,
+                media.Audio,
+                transcript,
+                transcriptPath);
+        }
+        catch (OperationCanceledException)
+        {
+            await HandleCancellationAsync(media.JobId, input, overallSettingsHash, stages).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<MediaPipelineResult> RunMediaStagesInternalAsync(
+        string input,
+        AnalysisSettings settings,
+        int stageCount,
+        IProgress<PipelineProgress>? progress,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(input);
         ArgumentNullException.ThrowIfNull(settings);
@@ -64,8 +199,6 @@ public sealed class AnalysisPipeline
                 stages[rec.Stage] = rec;
             }
         }
-
-        const int stageCount = 3;
 
         try
         {
@@ -168,17 +301,42 @@ public sealed class AnalysisPipeline
         }
         catch (OperationCanceledException)
         {
-            _jobStore.CleanupTempFiles(jobId);
-            foreach (PipelineStage st in stages.Keys.ToList())
-            {
-                if (stages[st].Status == StageStatus.Running)
-                {
-                    stages[st] = stages[st] with { Status = StageStatus.Pending, FinishedUtc = null, Error = null };
-                }
-            }
-            await SaveManifestSafeAsync(jobId, input, overallSettingsHash, stages).ConfigureAwait(false);
+            await HandleCancellationAsync(jobId, input, overallSettingsHash, stages).ConfigureAwait(false);
             throw;
         }
+    }
+
+    private long? TryGetWhisperModelSize(string whisperModel)
+    {
+        string? path = null;
+        if (Path.IsPathRooted(whisperModel) && File.Exists(whisperModel))
+        {
+            path = whisperModel;
+        }
+        else if (_toolLocator is not null)
+        {
+            path = _toolLocator.TryFindModel(Path.Combine("whisper", whisperModel))
+                   ?? _toolLocator.TryFindModel(whisperModel);
+        }
+
+        return path is not null && File.Exists(path) ? new FileInfo(path).Length : null;
+    }
+
+    private async Task HandleCancellationAsync(
+        string jobId,
+        string input,
+        string overallSettingsHash,
+        Dictionary<PipelineStage, StageRecord> stages)
+    {
+        _jobStore.CleanupTempFiles(jobId);
+        foreach (PipelineStage st in stages.Keys.ToList())
+        {
+            if (stages[st].Status == StageStatus.Running)
+            {
+                stages[st] = stages[st] with { Status = StageStatus.Pending, FinishedUtc = null, Error = null };
+            }
+        }
+        await SaveManifestSafeAsync(jobId, input, overallSettingsHash, stages).ConfigureAwait(false);
     }
 
     private static string ComputeSourceIdentity(string input)

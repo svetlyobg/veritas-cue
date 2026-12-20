@@ -3,6 +3,9 @@
     <ProjectReference Include="..\VeritasCue.Core\VeritasCue.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="VeritasCue.Core.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Whisper.net" />
     <PackageReference Include="Whisper.net.Runtime" />
     <PackageReference Include="Whisper.net.Runtime.Cuda" Condition="'$(WhisperGpu)' == 'Cuda'" />

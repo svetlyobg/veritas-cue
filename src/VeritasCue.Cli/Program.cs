@@ -8,6 +8,7 @@ using VeritasCue.Core.Models;
 using VeritasCue.Core.Pipeline;
 using VeritasCue.Core.Settings;
 using VeritasCue.Media;
+using VeritasCue.Transcription;
 
 namespace VeritasCue.Cli;
 
@@ -26,8 +27,10 @@ public static class Program
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
         builder.Services.Configure<ToolOptions>(builder.Configuration.GetSection(ToolOptions.SectionName));
         builder.Services.Configure<YtDlpOptions>(builder.Configuration.GetSection(YtDlpOptions.SectionName));
+        builder.Services.Configure<WhisperOptions>(builder.Configuration.GetSection(WhisperOptions.SectionName));
         builder.Services.AddSingleton(_ => new JobStore());
         builder.Services.AddVeritasMedia();
+        builder.Services.AddVeritasTranscription();
         builder.Services.AddSingleton<AnalysisPipeline>();
 
         using IHost host = builder.Build();
@@ -125,9 +128,12 @@ public static class Program
 
             try
             {
-                MediaPipelineResult result = await pipeline
-                    .RunMediaStagesAsync(input, settings, progress, cancellationToken)
+                TranscriptionPipelineResult result = await pipeline
+                    .RunThroughTranscriptionAsync(input, settings, progress, cancellationToken)
                     .ConfigureAwait(false);
+
+                string srtPath = Path.Combine(result.JobDirectory, "transcript.srt");
+                await SrtWriter.WriteAsync(result.Transcript, srtPath, cancellationToken).ConfigureAwait(false);
 
                 Console.Error.WriteLine();
 
@@ -136,16 +142,21 @@ public static class Program
                     Console.Error.WriteLine($"Warning: media duration is {TimeSpan.FromSeconds(result.Probe.DurationSec):hh\\:mm\\:ss} (> 3 h); analysis may take a while.");
                 }
 
-                Console.WriteLine($"JobId:    {result.JobId}");
-                Console.WriteLine($"Source:   {result.Source.LocalPath} ({result.Source.Kind})");
-                Console.WriteLine($"Duration: {result.Probe.DurationSec:0.###} s");
-                Console.WriteLine($"Video:    {(result.Probe.HasVideo ? $"{result.Probe.VideoCodec} {result.Probe.Width}x{result.Probe.Height} @ {result.Probe.Fps:0.##} fps" : "none")}");
-                Console.WriteLine($"Audio:    {result.Probe.AudioCodec} {result.Probe.AudioSampleRate} Hz, {result.Probe.AudioChannels} ch");
-                Console.WriteLine($"WAV:      {result.Audio.RawWavPath}");
+                int wordCount = result.Transcript.Segments.Sum(s => s.Words.Count);
+                Console.WriteLine($"JobId:      {result.JobId}");
+                Console.WriteLine($"Source:     {result.Source.LocalPath} ({result.Source.Kind})");
+                Console.WriteLine($"Duration:   {result.Probe.DurationSec:0.###} s");
+                Console.WriteLine($"Video:      {(result.Probe.HasVideo ? $"{result.Probe.VideoCodec} {result.Probe.Width}x{result.Probe.Height} @ {result.Probe.Fps:0.##} fps" : "none")}");
+                Console.WriteLine($"Audio:      {result.Probe.AudioCodec} {result.Probe.AudioSampleRate} Hz, {result.Probe.AudioChannels} ch");
+                Console.WriteLine($"WAV:        {result.Audio.RawWavPath}");
                 if (!string.IsNullOrWhiteSpace(result.Audio.DenoisedWavPath))
                 {
-                    Console.WriteLine($"Denoised: {result.Audio.DenoisedWavPath}");
+                    Console.WriteLine($"Denoised:   {result.Audio.DenoisedWavPath}");
                 }
+                Console.WriteLine($"Language:   {result.Transcript.DetectedLanguage} (code-switching: {result.Transcript.CodeSwitchingDetected})");
+                Console.WriteLine($"Transcript: {result.Transcript.Segments.Count} segments, {wordCount} words");
+                Console.WriteLine($"JSON:       {result.TranscriptJsonPath}");
+                Console.WriteLine($"SRT:        {srtPath}");
 
                 return ExitOk;
             }
