@@ -119,7 +119,7 @@ public static class PauseDetector
                 StartSec: p.StartSec,
                 EndSec: p.EndSec,
                 Title: "Unusually long pause",
-                Explanation: $"{p.DurationSec:0.00} s pause detected; baseline 95th percentile is {baseline.PauseP95Sec:0.00} s (threshold {cutoffSec:0.00} s).",
+                Explanation: FormattableString.Invariant($"{p.DurationSec:0.00} s pause detected; baseline 95th percentile is {baseline.PauseP95Sec:0.00} s (threshold {cutoffSec:0.00} s)."),
                 Evidence: [new Evidence(p.SegmentId, Quote: null, Metrics: metrics)],
                 RelatedCueIds: [],
                 Speaker: subjectSpeaker));

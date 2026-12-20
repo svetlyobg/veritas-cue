@@ -1,3 +1,4 @@
+using System.Globalization;
 using VeritasCue.Core.Baseline;
 using VeritasCue.Core.Models;
 
@@ -79,8 +80,8 @@ public static class AcousticCueDetector
                 transcript,
                 subjectSpeaker,
                 (z, obs, bMed) => z > 0
-                    ? ("Elevated vocal pitch", $"Median F0 rose to {obs:0.0} Hz vs baseline {bMed:0.0} Hz (robust z = {z:+0.0;-0.0}).")
-                    : ("Lowered vocal pitch", $"Median F0 dropped to {obs:0.0} Hz vs baseline {bMed:0.0} Hz (robust z = {z:+0.0;-0.0}).")));
+                    ? ("Elevated vocal pitch", FormattableString.Invariant($"Median F0 rose to {obs:0.0} Hz vs baseline {bMed:0.0} Hz (robust z = {z:+0.0;-0.0})."))
+                    : ("Lowered vocal pitch", FormattableString.Invariant($"Median F0 dropped to {obs:0.0} Hz vs baseline {bMed:0.0} Hz (robust z = {z:+0.0;-0.0})."))));
         }
 
         // 2. VocalEnergy cues (disabled on LowSnr or Clipping per SPEC §6.6)
@@ -122,8 +123,8 @@ public static class AcousticCueDetector
                 transcript,
                 subjectSpeaker,
                 (z, obs, bMed) => z > 0
-                    ? ("Elevated vocal energy", $"Vocal intensity rose to {obs:0.0} dBFS vs baseline {bMed:0.0} dBFS (robust z = {z:+0.0;-0.0}).")
-                    : ("Reduced vocal energy", $"Vocal intensity dropped to {obs:0.0} dBFS vs baseline {bMed:0.0} dBFS (robust z = {z:+0.0;-0.0}).")));
+                    ? ("Elevated vocal energy", FormattableString.Invariant($"Vocal intensity rose to {obs:0.0} dBFS vs baseline {bMed:0.0} dBFS (robust z = {z:+0.0;-0.0})."))
+                    : ("Reduced vocal energy", FormattableString.Invariant($"Vocal intensity dropped to {obs:0.0} dBFS vs baseline {bMed:0.0} dBFS (robust z = {z:+0.0;-0.0})."))));
         }
 
         // 3. SpeechRate cues (5 s sliding windows)
@@ -159,8 +160,8 @@ public static class AcousticCueDetector
                 transcript,
                 subjectSpeaker,
                 (z, obs, bMed) => z > 0
-                    ? ("Accelerated speech rate", $"Speech rate rose to {obs:0.00} syl/s vs baseline {bMed:0.00} syl/s (robust z = {z:+0.0;-0.0}).")
-                    : ("Slowed speech rate", $"Speech rate slowed to {obs:0.00} syl/s vs baseline {bMed:0.00} syl/s (robust z = {z:+0.0;-0.0}).")));
+                    ? ("Accelerated speech rate", FormattableString.Invariant($"Speech rate rose to {obs:0.00} syl/s vs baseline {bMed:0.00} syl/s (robust z = {z:+0.0;-0.0})."))
+                    : ("Slowed speech rate", FormattableString.Invariant($"Speech rate slowed to {obs:0.00} syl/s vs baseline {bMed:0.00} syl/s (robust z = {z:+0.0;-0.0})."))));
         }
 
         // 4. Pause cues
@@ -183,7 +184,7 @@ public static class AcousticCueDetector
         List<Cue> ordered = rawCues
             .OrderBy(c => c.StartSec)
             .ThenBy(c => c.Category)
-            .Select((c, idx) => c with { Id = $"ac{idx + 1:D4}" })
+            .Select((c, idx) => c with { Id = string.Create(CultureInfo.InvariantCulture, $"ac{idx + 1:D4}") })
             .ToList();
 
         return new AcousticDetectionOutput(windows, ordered, multiSpeakers);

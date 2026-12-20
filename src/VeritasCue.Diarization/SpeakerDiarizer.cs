@@ -159,7 +159,7 @@ public sealed class SpeakerDiarizer : ISpeakerDiarizer
 
             if (!speakerIdMap.TryGetValue(seg.Speaker, out string? label))
             {
-                label = $"S{speakerIdMap.Count + 1}";
+                label = FormattableString.Invariant($"S{speakerIdMap.Count + 1}");
                 speakerIdMap[seg.Speaker] = label;
             }
 

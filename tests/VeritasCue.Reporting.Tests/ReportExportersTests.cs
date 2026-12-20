@@ -99,6 +99,44 @@ public sealed class ReportExportersTests
         await AssertMatchesGoldenAsync("en-report.golden.md", rendered);
     }
 
+    [Fact]
+    public void MarkdownReportExporter_UnderBgCulture_UsesDotDecimals_AndPluralizesSingleSpeaker()
+    {
+        System.Globalization.CultureInfo originalCulture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo originalUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            var bgCulture = new System.Globalization.CultureInfo("bg-BG");
+            System.Globalization.CultureInfo.CurrentCulture = bgCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = bgCulture;
+
+            AnalysisReport baseReport = BuildBulgarianFixture();
+            DiarizationResult singleSpeaker = baseReport.Diarization! with
+            {
+                NumSpeakers = 1,
+                SubjectSpeaker = "S1",
+                Speakers = [new SpeakerInfo("S1", null, 82.5, 5, 145.3)],
+            };
+            AnalysisReport report = baseReport with { Diarization = singleSpeaker };
+
+            var exporter = new MarkdownReportExporter();
+            string rendered = exporter.Render(report);
+
+            rendered.Should().Contain("Diarization: enabled (1 speaker)");
+            rendered.Should().NotContain("1 speakers");
+            rendered.Should().Contain("Estimated SNR:** 21.4 dB");
+            rendered.Should().Contain("162.8 ± 11.2 Hz");
+            rendered.Should().Contain("145.3 Hz");
+            rendered.Should().NotContain("21,4 dB");
+            rendered.Should().NotContain("145,3 Hz");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = originalCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = originalUiCulture;
+        }
+    }
+
     private static async Task AssertMatchesGoldenAsync(string fileName, string actual)
     {
         string goldenPath = Path.Combine(AppContext.BaseDirectory, "Golden", fileName);

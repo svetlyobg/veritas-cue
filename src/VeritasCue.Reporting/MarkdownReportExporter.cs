@@ -447,7 +447,8 @@ public sealed class MarkdownReportExporter : IReportExporter
 
         if (report.Diarization is { Enabled: true })
         {
-            parts.Add($"Diarization: enabled ({report.Diarization.NumSpeakers.ToString(Inv)} speakers)");
+            string speakerUnit = report.Diarization.NumSpeakers == 1 ? "speaker" : "speakers";
+            parts.Add($"Diarization: enabled ({report.Diarization.NumSpeakers.ToString(Inv)} {speakerUnit})");
         }
         else
         {

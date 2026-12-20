@@ -153,7 +153,7 @@ public sealed class CueFusionService
         var withIds = new Cue[sorted.Count];
         for (int i = 0; i < sorted.Count; i++)
         {
-            withIds[i] = sorted[i] with { Id = $"c{i + 1:0000}" };
+            withIds[i] = sorted[i] with { Id = FormattableString.Invariant($"c{i + 1:0000}") };
         }
 
         // 4. Link cross-category cues within ±1 s symmetrically via RelatedCueIds.
@@ -518,7 +518,7 @@ public sealed class CueFusionService
             ?? typeof(CueFusionService).Assembly.GetName().Version;
         if (version is not null && (version.Major > 0 || version.Minor > 0 || version.Build > 0))
         {
-            return $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+            return FormattableString.Invariant($"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}");
         }
 
         return "0.1.0";

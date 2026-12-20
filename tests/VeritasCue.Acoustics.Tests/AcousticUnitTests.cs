@@ -419,6 +419,118 @@ public sealed class AcousticUnitTests
         ModelName: "test",
         Segments: []);
 
+    [Fact]
+    public void SpeechRateAnalyzer_SkipsPartialEndWindows_WindowsPastLastWord_AndRatesOverNineSylPerSec()
+    {
+        // Media is 12.0 s, last word ends at 10.0 s:
+        // - Windows [6..11], [7..12], [8..12] extend past lastWordEnd (10.0) or are < 5 s => must be skipped.
+        // - In [0..5] we place 20 syllables across 5.0 s of speech => 4.0 syl/s (valid).
+        // - In [5..10] we place 60 syllables across 5.0 s of speech => 12.0 syl/s (> 9.0 ASR artifact => dropped & logged).
+        var words = new List<TranscriptWord>();
+        for (int i = 0; i < 10; i++)
+        {
+            // "mama" = 2 syllables => 10 * 2 = 20 syllables in [0..5]
+            words.Add(new TranscriptWord($"s0001w{i + 1:000}", "mama", i * 0.5, (i + 1) * 0.5, 0.95f));
+        }
+
+        for (int i = 0; i < 10; i++)
+        {
+            // "университетите" = 6 syllables => 10 * 6 = 60 syllables in [5..10] => 12 syl/s
+            words.Add(new TranscriptWord($"s0001w{i + 11:000}", "университетите", 5.0 + (i * 0.5), 5.0 + ((i + 1) * 0.5), 0.95f));
+        }
+
+        var transcript = new Transcript(
+            VeritasJson.SchemaVersion,
+            LanguageCode.Bg,
+            new Dictionary<LanguageCode, double> { [LanguageCode.Bg] = 1.0 },
+            false,
+            "test",
+            [new TranscriptSegment("s0001", 0.0, 10.0, "test", LanguageCode.Bg, 0.95f, 0.01f, words, "S1")]);
+
+        int frameCount = 1200; // 12.0 s at 10 ms hop
+        var frames = new FrameFeature[frameCount];
+        var isSpeech = new bool[frameCount];
+        for (int i = 0; i < frameCount; i++)
+        {
+            frames[i] = new FrameFeature(i, i * 0.01, (i * 0.01) + 0.025, -20.0, 0.05);
+            isSpeech[i] = i < 1000; // speech during [0..10]
+        }
+
+        var debugMessages = new List<string>();
+        IReadOnlyList<SpeechRateSample> samples = SpeechRateAnalyzer.Analyze(
+            transcript,
+            frames,
+            isSpeech,
+            totalDurationSec: 12.0,
+            debugLog: debugMessages.Add);
+
+        samples.Should().NotBeEmpty();
+        samples.Should().OnlyContain(s => Math.Abs((s.EndSec - s.StartSec) - 5.0) < 1e-6, "all windows must be full 5 s");
+        samples.Should().OnlyContain(s => s.EndSec <= 10.0 + 1e-6, "no window may extend past the last word");
+        samples.Should().OnlyContain(s => s.SyllablesPerSec <= SpeechRateAnalyzer.MaxPlausibleSyllablesPerSec,
+            "rates > 9 syl/s must be dropped as ASR-timing artifacts");
+        debugMessages.Should().Contain(m => m.Contains("ASR-timing artifact", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AcousticCueDetector_UnderBgCulture_FormatsExplanationsWithDotDecimals()
+    {
+        System.Globalization.CultureInfo originalCulture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo originalUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            var bgCulture = new System.Globalization.CultureInfo("bg-BG");
+            System.Globalization.CultureInfo.CurrentCulture = bgCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = bgCulture;
+
+            var frames = new List<AcousticFrameSample>();
+            for (int i = 0; i < 4000; i++) // 40 s at 10 ms hop
+            {
+                double start = i * 0.01;
+                double f0 = start is >= 32.0 and < 36.0 ? 245.5 : 145.2;
+                double rms = start is >= 32.0 and < 36.0 ? -12.3 : -24.6;
+                frames.Add(new AcousticFrameSample(start, start + 0.025, rms, f0, IsSpeech: true));
+            }
+
+            var rateWindows = new List<SpeechRateSample>
+            {
+                new(0.0, 5.0, 4.10, 4.5),
+                new(31.0, 36.0, 2.25, 4.5),
+            };
+            var pauses = new List<PauseSample>
+            {
+                new(36.0, 37.85, 1.85, "s0001"),
+            };
+
+            var baseline = new BaselineStats(0, 30, 30, false, 145.2, 8.0, -24.6, 2.0, 4.10, 0.30, 0.55, null, null);
+            var snr = new SnrEstimate(22.0, -24.0, -46.0, 0.0, IsLowSnr: false, IsClipping: false);
+            Transcript transcript = CreateEmptyTranscript();
+            AnalysisSettings settings = CreateDefaultSettings();
+
+            AcousticDetectionOutput output = AcousticCueDetector.Detect(
+                frames,
+                rateWindows,
+                pauses,
+                baseline,
+                snr,
+                transcript,
+                settings,
+                totalDurationSec: 40.0);
+
+            output.Cues.Should().NotBeEmpty();
+            output.Cues.Should().AllSatisfy(c =>
+            {
+                c.Explanation.Should().MatchRegex(@"\d+\.\d+", "explanations must use '.' as decimal separator");
+                c.Explanation.Should().NotMatchRegex(@"\d+,\d+", "explanations must not use ',' as decimal separator under bg-BG");
+            });
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = originalCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = originalUiCulture;
+        }
+    }
+
     private static AnalysisSettings CreateDefaultSettings() => new(
         LanguageMode: LanguageMode.AutoCodeSwitch,
         WhisperModel: "ggml-large-v3-turbo-q5_0.bin",

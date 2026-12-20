@@ -96,7 +96,7 @@ public static class SpeakerAssigner
                     var run = runs[r];
                     string suffix = r < 26
                         ? ((char)('a' + r)).ToString()
-                        : $"_{r + 1}";
+                        : FormattableString.Invariant($"_{r + 1}");
                     string subId = segment.Id + suffix;
                     List<TranscriptWord> words = run.Select(w => w.Word).ToList();
                     double startSec = words[0].StartSec;

@@ -120,8 +120,8 @@ public static class ResponseLatencyDetector
             }
 
             string explanation = hasBaseline
-                ? $"{gap:0.00} s response latency after question from {prompt.Speaker}; baseline median is {baselineMedian:0.00} s (threshold {cutoffSec:0.00} s)."
-                : $"{gap:0.00} s response latency after question from {prompt.Speaker} (threshold {cutoffSec:0.00} s; insufficient baseline turns).";
+                ? FormattableString.Invariant($"{gap:0.00} s response latency after question from {prompt.Speaker}; baseline median is {baselineMedian:0.00} s (threshold {cutoffSec:0.00} s).")
+                : FormattableString.Invariant($"{gap:0.00} s response latency after question from {prompt.Speaker} (threshold {cutoffSec:0.00} s; insufficient baseline turns).");
 
             cues.Add(new Cue(
                 Id: string.Empty,
