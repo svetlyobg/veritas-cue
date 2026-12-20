@@ -95,6 +95,90 @@ public sealed class TranscriptionIntegrationTests : IDisposable
         File.Exists(srtPath).Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData("bg.mp4", LanguageCode.Bg)]
+    [InlineData("en.webm", LanguageCode.En)]
+    public async Task RealSamples_AutoCodeSwitch_VerifiesLanguageTokensAndRtf(string sampleFileName, LanguageCode expectedLanguage)
+    {
+        string? repoRoot = FindRepoRoot();
+        string? samplePath = repoRoot is null ? null : Path.Combine(repoRoot, "samples", sampleFileName);
+        if (samplePath is null || !File.Exists(samplePath))
+        {
+            _output.WriteLine($"Skipping real sample test: samples/{sampleFileName} not found.");
+            return;
+        }
+
+        using var factoryProvider = new WhisperFactoryProvider();
+        var transcriber = new WhisperTranscriber(factoryProvider, _toolLocator);
+        var jobStore = new JobStore(Path.Combine(_tempRoot, "jobs"));
+        var pipeline = new AnalysisPipeline(
+            new MediaAcquirer(new YtDlpService(_toolLocator)),
+            new FfprobeService(_toolLocator),
+            new FfmpegService(_toolLocator),
+            jobStore,
+            transcriber,
+            _toolLocator);
+
+        var settings = new AnalysisSettings(
+            LanguageMode: LanguageMode.AutoCodeSwitch,
+            WhisperModel: "ggml-large-v3-turbo-q5_0.bin",
+            Denoise: false,
+            EnableVision: false,
+            EnableLlm: false,
+            BaselineSec: 30.0,
+            SubjectRanges: null,
+            Llm: null,
+            Thresholds: new Thresholds());
+
+        TranscriptionPipelineResult result = await pipeline.RunThroughTranscriptionAsync(samplePath, settings);
+        TranscriptionDiagnostics? diag = transcriber.LastDiagnostics;
+
+        diag.Should().NotBeNull();
+        _output.WriteLine($"Sample: {sampleFileName}");
+        _output.WriteLine($"  DetectedLanguage:             {result.Transcript.DetectedLanguage}");
+        _output.WriteLine($"  LanguageShare:                {string.Join(", ", result.Transcript.LanguageShare.Select(kv => $"{kv.Key}={kv.Value:0.####}"))}");
+        _output.WriteLine($"  CodeSwitchingDetected:        {result.Transcript.CodeSwitchingDetected}");
+        _output.WriteLine($"  Segments / Words:             {result.Transcript.Segments.Count} / {result.Transcript.Segments.Sum(s => s.Words.Count)}");
+        _output.WriteLine($"  RawTokens / U+FFFD Tokens:    {diag!.TotalRawTokens} / {diag.RawTokensWithReplacementChar}");
+        _output.WriteLine($"  WordAssembler Utf8Fallbacks:  {diag.Utf8FallbackSegments} / {diag.TotalSegments}");
+        _output.WriteLine($"  AudioDur / TranscribeSec/RTF: {diag.AudioDurationSec:0.00}s / {diag.ElapsedSec:0.00}s / {diag.RealTimeFactor:0.000}x");
+
+        result.Transcript.DetectedLanguage.Should().Be(expectedLanguage);
+        result.Transcript.LanguageShare.Should().ContainKey(expectedLanguage);
+        result.Transcript.LanguageShare[expectedLanguage].Should().BeGreaterThanOrEqualTo(0.90);
+        result.Transcript.Segments.Should().NotBeEmpty();
+
+        foreach (TranscriptSegment seg in result.Transcript.Segments)
+        {
+            seg.Text.Should().NotContain("\uFFFD");
+            seg.Words.Should().NotBeEmpty();
+            double prevStart = -1;
+            foreach (TranscriptWord word in seg.Words)
+            {
+                word.Text.Should().NotContain("\uFFFD");
+                word.StartSec.Should().BeGreaterThanOrEqualTo(prevStart);
+                word.EndSec.Should().BeGreaterThanOrEqualTo(word.StartSec);
+                prevStart = word.StartSec;
+            }
+        }
+    }
+
+    private static string? FindRepoRoot()
+    {
+        DirectoryInfo? dir = new(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "VeritasCue.sln")))
+            {
+                return dir.FullName;
+            }
+
+            dir = dir.Parent;
+        }
+
+        return null;
+    }
+
     private static async Task SynthesizeWindowsSpeechWavAsync(string wavPath, string text)
     {
         string psScript =

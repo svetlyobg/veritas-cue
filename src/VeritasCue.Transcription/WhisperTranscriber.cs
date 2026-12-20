@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using VeritasCue.Core.Abstractions;
 using VeritasCue.Core.Models;
@@ -8,6 +9,17 @@ using Whisper.net;
 
 namespace VeritasCue.Transcription;
 
+public sealed record TranscriptionDiagnostics(
+    int TotalSegments,
+    int TotalRawTokens,
+    int RawTokensWithReplacementChar,
+    int Utf8FallbackSegments,
+    double AudioDurationSec,
+    double ElapsedSec)
+{
+    public double RealTimeFactor => AudioDurationSec > 0 ? ElapsedSec / AudioDurationSec : 0.0;
+}
+
 public sealed class WhisperTranscriber : ITranscriber
 {
     public const string BulgarianInitialPrompt = "Добър ден. Това е интервю на български език.";
@@ -15,6 +27,8 @@ public sealed class WhisperTranscriber : ITranscriber
     private readonly WhisperFactoryProvider _factoryProvider;
     private readonly IToolLocator _toolLocator;
     private readonly WhisperOptions _options;
+
+    public TranscriptionDiagnostics? LastDiagnostics { get; private set; }
 
     public WhisperTranscriber(
         WhisperFactoryProvider factoryProvider,
@@ -52,10 +66,12 @@ public sealed class WhisperTranscriber : ITranscriber
 
         int threads = ResolveThreadCount();
         var segments = new List<TranscriptSegment>();
+        var counters = new DiagnosticsCounters();
+        var sw = Stopwatch.StartNew();
 
         if (settings.LanguageMode == LanguageMode.AutoCodeSwitch)
         {
-            await TranscribeCodeSwitchingAsync(factory, samples, threads, segments, progress, cancellationToken)
+            await TranscribeCodeSwitchingAsync(factory, samples, threads, segments, counters, progress, cancellationToken)
                 .ConfigureAwait(false);
         }
         else
@@ -70,9 +86,19 @@ public sealed class WhisperTranscriber : ITranscriber
                 targetLanguage,
                 threads,
                 segments,
+                counters,
                 progress,
                 cancellationToken).ConfigureAwait(false);
         }
+
+        sw.Stop();
+        LastDiagnostics = new TranscriptionDiagnostics(
+            TotalSegments: segments.Count,
+            TotalRawTokens: counters.TotalRawTokens,
+            RawTokensWithReplacementChar: counters.RawTokensWithReplacementChar,
+            Utf8FallbackSegments: counters.Utf8FallbackSegments,
+            AudioDurationSec: samples.Length / (double)WavPcmReader.ExpectedSampleRate,
+            ElapsedSec: sw.Elapsed.TotalSeconds);
 
         (LanguageCode primaryLang, IReadOnlyDictionary<LanguageCode, double> share, bool codeSwitching) =
             ComputeLanguageStats(segments);
@@ -92,6 +118,7 @@ public sealed class WhisperTranscriber : ITranscriber
         float[] samples,
         int threads,
         List<TranscriptSegment> segments,
+        DiagnosticsCounters counters,
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
@@ -135,6 +162,7 @@ public sealed class WhisperTranscriber : ITranscriber
                 chunkLang,
                 threads,
                 segments,
+                counters,
                 chunkProgress,
                 cancellationToken).ConfigureAwait(false);
 
@@ -174,6 +202,7 @@ public sealed class WhisperTranscriber : ITranscriber
         LanguageCode language,
         int threads,
         List<TranscriptSegment> outputSegments,
+        DiagnosticsCounters counters,
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
@@ -219,6 +248,18 @@ public sealed class WhisperTranscriber : ITranscriber
                     Probability: t.Probability)).ToArray()
                 : null;
 
+            if (tokenSlices is not null)
+            {
+                counters.TotalRawTokens += tokenSlices.Length;
+                foreach (TokenSlice tok in tokenSlices)
+                {
+                    if (tok.Text.Contains(WordAssembler.ReplacementChar))
+                    {
+                        counters.RawTokensWithReplacementChar++;
+                    }
+                }
+            }
+
             WordAssemblyResult wordResult = WordAssembler.Assemble(
                 segmentId,
                 normalizedText,
@@ -226,6 +267,11 @@ public sealed class WhisperTranscriber : ITranscriber
                 endSec,
                 seg.Probability,
                 tokenSlices);
+
+            if (wordResult.UsedUtf8Fallback)
+            {
+                counters.Utf8FallbackSegments++;
+            }
 
             outputSegments.Add(new TranscriptSegment(
                 Id: segmentId,
@@ -295,5 +341,12 @@ public sealed class WhisperTranscriber : ITranscriber
         bool codeSwitching = bgShare >= 0.05 && enShare >= 0.05;
 
         return (primary, share, codeSwitching);
+    }
+
+    private sealed class DiagnosticsCounters
+    {
+        public int TotalRawTokens;
+        public int RawTokensWithReplacementChar;
+        public int Utf8FallbackSegments;
     }
 }
