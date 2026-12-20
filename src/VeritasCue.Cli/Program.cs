@@ -25,6 +25,7 @@ public static class Program
 
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
         builder.Services.Configure<ToolOptions>(builder.Configuration.GetSection(ToolOptions.SectionName));
+        builder.Services.Configure<YtDlpOptions>(builder.Configuration.GetSection(YtDlpOptions.SectionName));
         builder.Services.AddSingleton(_ => new JobStore());
         builder.Services.AddVeritasMedia();
         builder.Services.AddSingleton<AnalysisPipeline>();

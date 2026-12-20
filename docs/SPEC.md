@@ -105,7 +105,15 @@ Stages 4, 5, 6 are independent after stage 3 and MAY run concurrently (`Task.Whe
 ### 1.3 Job directory & resume
 
 - Root: `%LOCALAPPDATA%\VeritasCue\jobs\{jobId}\`
-- `jobId` = first 16 hex chars of SHA‑256 over: source identity (local: full path + size + mtime; URL: canonical video id) + `AnalysisSettings` fingerprint.
+- `jobId` = first 16 hex chars of SHA‑256 over the **source identity only** (local: full path + size + mtime; URL: canonical video id). Settings are NOT part of the job id.
+- Each stage has its own `settingsHash`, computed only from the settings that stage depends on (cumulative with upstream stages):
+  - `acquire`, `probe`: none (source identity only)
+  - `extract-audio`: `Denoise`, audio stream index
+  - `transcribe`: + `LanguageMode`, `WhisperModel` (file name + size)
+  - `acoustics`: + `BaselineSec`, `SubjectRanges`, acoustic `Thresholds`
+  - `vision`: `EnableVision`, `BaselineSec`, `SubjectRanges`, vision `Thresholds`
+  - `linguistics`: transcript hash + `EnableLlm`, `Llm` snapshot, LLM `Thresholds`, prompt files hash
+  - `fusion`: hashes of all its inputs
 - `job.json` (`JobManifest`) lists each stage: `status` (`Pending|Running|Completed|Failed|Skipped`), `startedUtc`, `finishedUtc`, `artifact`, `settingsHash`, `error`.
 - On start, a stage whose artifact exists and whose `settingsHash` matches is skipped. Changing only LLM settings re-runs 6–7 only.
 - Artifacts written atomically: write `*.tmp` → `File.Move(tmp, final, overwrite: true)`.

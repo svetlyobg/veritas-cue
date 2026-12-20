@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -6,6 +7,12 @@ using VeritasCue.Core.Models;
 using VeritasCue.Core.Serialization;
 
 namespace VeritasCue.Core.Pipeline;
+
+public sealed record StageHashContext(
+    int AudioStreamIndex = 0,
+    long? WhisperModelSizeBytes = null,
+    string? TranscriptHash = null,
+    string? PromptFilesHash = null);
 
 public sealed class JobStore
 {
@@ -57,13 +64,90 @@ public sealed class JobStore
         return ComputeSha256Hex(json);
     }
 
-    public static string ComputeJobId(string sourceIdentity, AnalysisSettings settings)
+    /// <summary>
+    /// Computes the job ID as the first 16 lowercase hex chars of SHA-256 over source identity only (SPEC §1.3).
+    /// </summary>
+    public static string ComputeJobId(string sourceIdentity)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceIdentity);
+        return ComputeSha256Hex(sourceIdentity)[..16];
+    }
+
+    /// <summary>
+    /// Computes the per-stage settings hash from only the settings that stage depends on,
+    /// cumulatively incorporating upstream stage hashes (SPEC §1.3).
+    /// </summary>
+    public static string ComputeStageSettingsHash(
+        PipelineStage stage,
+        AnalysisSettings settings,
+        StageHashContext? context = null)
+    {
         ArgumentNullException.ThrowIfNull(settings);
-        string settingsHash = ComputeSettingsHash(settings);
-        string combined = $"{sourceIdentity}\n{settingsHash}";
-        return ComputeSha256Hex(combined)[..16];
+        StageHashContext ctx = context ?? new StageHashContext();
+
+        return stage switch
+        {
+            PipelineStage.Acquire or PipelineStage.Probe =>
+                ComputeSha256Hex("stage:source-only"),
+
+            PipelineStage.ExtractAudio =>
+                ComputeSha256Hex($"extract|denoise={settings.Denoise}|stream={ctx.AudioStreamIndex}"),
+
+            PipelineStage.Transcribe =>
+                ComputeSha256Hex(string.Join('|',
+                    "transcribe",
+                    ComputeStageSettingsHash(PipelineStage.ExtractAudio, settings, ctx),
+                    $"lang={settings.LanguageMode}",
+                    $"model={Path.GetFileName(settings.WhisperModel)}",
+                    $"size={ctx.WhisperModelSizeBytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}")),
+
+            PipelineStage.Acoustics =>
+                ComputeSha256Hex(string.Join('|',
+                    "acoustics",
+                    ComputeStageSettingsHash(PipelineStage.Transcribe, settings, ctx),
+                    $"baseline={settings.BaselineSec.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"ranges={FormatRanges(settings.SubjectRanges)}",
+                    $"pitchZ={settings.Thresholds.PitchRobustZ.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"energyZ={settings.Thresholds.EnergyRobustZ.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"rateZ={settings.Thresholds.RateRobustZ.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"minPause={settings.Thresholds.MinPauseSec.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"pauseFactor={settings.Thresholds.PauseVsBaselineFactor.ToString("R", CultureInfo.InvariantCulture)}")),
+
+            PipelineStage.Vision =>
+                ComputeSha256Hex(string.Join('|',
+                    "vision",
+                    $"enabled={settings.EnableVision}",
+                    $"baseline={settings.BaselineSec.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"ranges={FormatRanges(settings.SubjectRanges)}",
+                    $"blinkZ={settings.Thresholds.BlinkRateRobustZ.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"gazeDeg={settings.Thresholds.GazeShiftDeg.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"headZ={settings.Thresholds.HeadMotionRobustZ.ToString("R", CultureInfo.InvariantCulture)}")),
+
+            PipelineStage.Linguistics =>
+                ComputeSha256Hex(string.Join('|',
+                    "linguistics",
+                    $"transcript={ctx.TranscriptHash ?? ComputeStageSettingsHash(PipelineStage.Transcribe, settings, ctx)}",
+                    $"enabled={settings.EnableLlm}",
+                    $"llm={FormatLlm(settings.Llm)}",
+                    $"minConf={settings.Thresholds.LlmMinConfidence.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"maxCues={settings.Thresholds.LlmMaxCuesPerWindow.ToString(CultureInfo.InvariantCulture)}",
+                    $"prompts={ctx.PromptFilesHash ?? string.Empty}")),
+
+            PipelineStage.Fusion =>
+                ComputeSha256Hex(string.Join('|',
+                    "fusion",
+                    ComputeStageSettingsHash(PipelineStage.Transcribe, settings, ctx),
+                    ComputeStageSettingsHash(PipelineStage.Acoustics, settings, ctx),
+                    ComputeStageSettingsHash(PipelineStage.Vision, settings, ctx),
+                    ComputeStageSettingsHash(PipelineStage.Linguistics, settings, ctx))),
+
+            PipelineStage.Export =>
+                ComputeSha256Hex(string.Join('|',
+                    "export",
+                    ComputeStageSettingsHash(PipelineStage.Fusion, settings, ctx))),
+
+            _ => throw new ArgumentOutOfRangeException(nameof(stage), stage, "Unsupported pipeline stage."),
+        };
     }
 
     public string EnsureJobDirectory(string jobId)
@@ -180,10 +264,36 @@ public sealed class JobStore
         }
     }
 
-    private static string ComputeSha256Hex(string input)
+    public static string ComputeSha256Hex(string input)
     {
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
         return Convert.ToHexStringLower(hash);
+    }
+
+    private static string FormatRanges(IReadOnlyList<TimeRange>? ranges)
+    {
+        if (ranges is null || ranges.Count == 0)
+        {
+            return "none";
+        }
+
+        return string.Join(',', ranges.Select(r =>
+            $"{r.StartSec.ToString("R", CultureInfo.InvariantCulture)}-{r.EndSec.ToString("R", CultureInfo.InvariantCulture)}"));
+    }
+
+    private static string FormatLlm(LlmSettingsSnapshot? llm)
+    {
+        if (llm is null)
+        {
+            return "none";
+        }
+
+        return string.Join(';',
+            llm.Provider,
+            llm.Endpoint,
+            llm.Model,
+            llm.Temperature.ToString("R", CultureInfo.InvariantCulture),
+            llm.NumCtx.ToString(CultureInfo.InvariantCulture));
     }
 
     private static void TryDeleteFile(string path)

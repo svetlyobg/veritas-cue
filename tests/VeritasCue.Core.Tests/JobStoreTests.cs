@@ -21,30 +21,75 @@ public sealed class JobStoreTests : IDisposable
     }
 
     [Fact]
-    public void ComputeJobId_IsDeterministicAndSensitiveToSettings()
+    public void ComputeJobId_DependsOnSourceIdentityOnly()
     {
-        var settingsA = new AnalysisSettings(
-            LanguageMode.AutoCodeSwitch,
-            "ggml-large-v3-turbo-q5_0.bin",
-            Denoise: false,
-            EnableVision: false,
-            EnableLlm: true,
-            BaselineSec: 30.0,
-            SubjectRanges: null,
-            Llm: null,
-            Thresholds: new Thresholds());
+        string sourceA = JobStore.ComputeUrlSourceIdentity("dQw4w9WgXcQ");
+        string sourceB = JobStore.ComputeUrlSourceIdentity("jNQXAC9IVRw");
 
-        var settingsB = settingsA with { Denoise = true };
-        string sourceId = JobStore.ComputeUrlSourceIdentity("dQw4w9WgXcQ");
-
-        string id1 = JobStore.ComputeJobId(sourceId, settingsA);
-        string id2 = JobStore.ComputeJobId(sourceId, settingsA);
-        string id3 = JobStore.ComputeJobId(sourceId, settingsB);
+        string id1 = JobStore.ComputeJobId(sourceA);
+        string id2 = JobStore.ComputeJobId(sourceA);
+        string id3 = JobStore.ComputeJobId(sourceB);
 
         id1.Should().HaveLength(16);
         id1.Should().MatchRegex("^[0-9a-f]{16}$");
         id1.Should().Be(id2);
         id1.Should().NotBe(id3);
+    }
+
+    [Fact]
+    public void ComputeStageSettingsHash_ChangingLlm_DoesNotInvalidateAcquireProbeOrExtractAudio()
+    {
+        AnalysisSettings baseSettings = CreateSettings();
+        AnalysisSettings changedLlm = baseSettings with
+        {
+            Llm = new LlmSettingsSnapshot("ollama", "http://localhost:11434", "qwen3:14b", 0.0, 8192),
+        };
+
+        JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, changedLlm)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Probe, changedLlm)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Probe, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, changedLlm)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, changedLlm)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, changedLlm)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Vision, changedLlm)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Vision, baseSettings));
+
+        // Linguistics & Fusion MUST change
+        JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, changedLlm)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, changedLlm)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, baseSettings));
+    }
+
+    [Fact]
+    public void ComputeStageSettingsHash_ChangingDenoise_InvalidatesExtractAudioAndDownstream()
+    {
+        AnalysisSettings baseSettings = CreateSettings();
+        AnalysisSettings changedDenoise = baseSettings with { Denoise = !baseSettings.Denoise };
+
+        // Acquire, Probe, and Vision do not depend on Denoise
+        JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, changedDenoise)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Probe, changedDenoise)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Probe, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Vision, changedDenoise)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Vision, baseSettings));
+
+        // ExtractAudio and all audio-dependent downstream stages MUST change
+        JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, changedDenoise)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, changedDenoise)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, changedDenoise)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, changedDenoise)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, changedDenoise)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, baseSettings));
     }
 
     [Fact]
@@ -75,5 +120,19 @@ public sealed class JobStoreTests : IDisposable
         loaded!.JobId.Should().Be(jobId);
         loaded.Input.Should().Be("Интервю.mp4");
         loaded.Stages.Should().HaveCount(1);
+    }
+
+    private static AnalysisSettings CreateSettings()
+    {
+        return new AnalysisSettings(
+            LanguageMode: LanguageMode.AutoCodeSwitch,
+            WhisperModel: "ggml-large-v3-turbo-q5_0.bin",
+            Denoise: false,
+            EnableVision: false,
+            EnableLlm: true,
+            BaselineSec: 30.0,
+            SubjectRanges: null,
+            Llm: new LlmSettingsSnapshot("ollama", "http://localhost:11434", "gemma3:12b", 0.0, 8192),
+            Thresholds: new Thresholds());
     }
 }

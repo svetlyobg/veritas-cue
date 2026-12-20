@@ -46,9 +46,14 @@ public sealed class AnalysisPipeline
         ArgumentNullException.ThrowIfNull(settings);
 
         string sourceIdentity = ComputeSourceIdentity(input);
-        string settingsHash = JobStore.ComputeSettingsHash(settings);
-        string jobId = JobStore.ComputeJobId(sourceIdentity, settings);
+        string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
+        string jobId = JobStore.ComputeJobId(sourceIdentity);
         string jobDir = _jobStore.EnsureJobDirectory(jobId);
+        var hashContext = new StageHashContext();
+
+        string acquireHash = JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, settings, hashContext);
+        string probeHash = JobStore.ComputeStageSettingsHash(PipelineStage.Probe, settings, hashContext);
+        string extractHash = JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, settings, hashContext);
 
         var stages = new Dictionary<PipelineStage, StageRecord>();
         JobManifest? existing = await _jobStore.LoadManifestAsync(jobId, cancellationToken).ConfigureAwait(false);
@@ -66,7 +71,7 @@ public sealed class AnalysisPipeline
         {
             // Stage 0: acquire
             MediaSource? source = null;
-            if (CanResume(stages, PipelineStage.Acquire, settingsHash, jobDir, SourceArtifact))
+            if (CanResume(stages, PipelineStage.Acquire, acquireHash, jobDir, SourceArtifact))
             {
                 source = await _jobStore.ReadArtifactAsync(jobId, SourceArtifact, VeritasJson.Context.MediaSource, cancellationToken)
                     .ConfigureAwait(false);
@@ -78,7 +83,7 @@ public sealed class AnalysisPipeline
 
             if (source is null)
             {
-                await MarkStageAsync(jobId, input, settingsHash, stages, PipelineStage.Acquire, StageStatus.Running, SourceArtifact, null, cancellationToken)
+                await MarkStageAsync(jobId, input, overallSettingsHash, stages, PipelineStage.Acquire, StageStatus.Running, SourceArtifact, acquireHash, null, cancellationToken)
                     .ConfigureAwait(false);
 
                 var stageProgress = CreateStageProgress(progress, PipelineStage.Acquire, 0, stageCount, "Acquiring media...");
@@ -86,7 +91,7 @@ public sealed class AnalysisPipeline
                 await _jobStore.WriteArtifactAsync(jobId, SourceArtifact, source, VeritasJson.Context.MediaSource, cancellationToken)
                     .ConfigureAwait(false);
 
-                await MarkStageAsync(jobId, input, settingsHash, stages, PipelineStage.Acquire, StageStatus.Completed, SourceArtifact, null, cancellationToken)
+                await MarkStageAsync(jobId, input, overallSettingsHash, stages, PipelineStage.Acquire, StageStatus.Completed, SourceArtifact, acquireHash, null, cancellationToken)
                     .ConfigureAwait(false);
             }
             else
@@ -96,7 +101,7 @@ public sealed class AnalysisPipeline
 
             // Stage 1: probe
             MediaProbe? probe = null;
-            if (CanResume(stages, PipelineStage.Probe, settingsHash, jobDir, ProbeArtifact))
+            if (CanResume(stages, PipelineStage.Probe, probeHash, jobDir, ProbeArtifact))
             {
                 probe = await _jobStore.ReadArtifactAsync(jobId, ProbeArtifact, VeritasJson.Context.MediaProbe, cancellationToken)
                     .ConfigureAwait(false);
@@ -104,7 +109,7 @@ public sealed class AnalysisPipeline
 
             if (probe is null)
             {
-                await MarkStageAsync(jobId, input, settingsHash, stages, PipelineStage.Probe, StageStatus.Running, ProbeArtifact, null, cancellationToken)
+                await MarkStageAsync(jobId, input, overallSettingsHash, stages, PipelineStage.Probe, StageStatus.Running, ProbeArtifact, probeHash, null, cancellationToken)
                     .ConfigureAwait(false);
 
                 progress?.Report(new PipelineProgress(PipelineStage.Probe, 1, stageCount, 0.0, "Probing media streams..."));
@@ -112,7 +117,7 @@ public sealed class AnalysisPipeline
                 await _jobStore.WriteArtifactAsync(jobId, ProbeArtifact, probe, VeritasJson.Context.MediaProbe, cancellationToken)
                     .ConfigureAwait(false);
 
-                await MarkStageAsync(jobId, input, settingsHash, stages, PipelineStage.Probe, StageStatus.Completed, ProbeArtifact, null, cancellationToken)
+                await MarkStageAsync(jobId, input, overallSettingsHash, stages, PipelineStage.Probe, StageStatus.Completed, ProbeArtifact, probeHash, null, cancellationToken)
                     .ConfigureAwait(false);
                 progress?.Report(new PipelineProgress(PipelineStage.Probe, 1, stageCount, 1.0, "Probe complete."));
             }
@@ -130,7 +135,7 @@ public sealed class AnalysisPipeline
             string expectedRawWav = Path.Combine(jobDir, RawWavArtifact);
             string? expectedDenoisedWav = settings.Denoise ? Path.Combine(jobDir, DenoisedWavArtifact) : null;
             bool audioResumable =
-                CanResume(stages, PipelineStage.ExtractAudio, settingsHash, jobDir, RawWavArtifact) &&
+                CanResume(stages, PipelineStage.ExtractAudio, extractHash, jobDir, RawWavArtifact) &&
                 File.Exists(expectedRawWav) &&
                 (!settings.Denoise || File.Exists(expectedDenoisedWav));
 
@@ -142,7 +147,7 @@ public sealed class AnalysisPipeline
             }
             else
             {
-                await MarkStageAsync(jobId, input, settingsHash, stages, PipelineStage.ExtractAudio, StageStatus.Running, RawWavArtifact, null, cancellationToken)
+                await MarkStageAsync(jobId, input, overallSettingsHash, stages, PipelineStage.ExtractAudio, StageStatus.Running, RawWavArtifact, extractHash, null, cancellationToken)
                     .ConfigureAwait(false);
 
                 var stageProgress = CreateStageProgress(progress, PipelineStage.ExtractAudio, 2, stageCount, "Extracting 16 kHz mono WAV...");
@@ -155,7 +160,7 @@ public sealed class AnalysisPipeline
                     stageProgress,
                     cancellationToken).ConfigureAwait(false);
 
-                await MarkStageAsync(jobId, input, settingsHash, stages, PipelineStage.ExtractAudio, StageStatus.Completed, RawWavArtifact, null, cancellationToken)
+                await MarkStageAsync(jobId, input, overallSettingsHash, stages, PipelineStage.ExtractAudio, StageStatus.Completed, RawWavArtifact, extractHash, null, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -171,7 +176,7 @@ public sealed class AnalysisPipeline
                     stages[st] = stages[st] with { Status = StageStatus.Pending, FinishedUtc = null, Error = null };
                 }
             }
-            await SaveManifestSafeAsync(jobId, input, settingsHash, stages).ConfigureAwait(false);
+            await SaveManifestSafeAsync(jobId, input, overallSettingsHash, stages).ConfigureAwait(false);
             throw;
         }
     }
@@ -221,11 +226,12 @@ public sealed class AnalysisPipeline
     private async Task MarkStageAsync(
         string jobId,
         string input,
-        string settingsHash,
+        string overallSettingsHash,
         Dictionary<PipelineStage, StageRecord> stages,
         PipelineStage stage,
         StageStatus status,
         string? artifact,
+        string stageSettingsHash,
         string? error,
         CancellationToken cancellationToken)
     {
@@ -237,12 +243,12 @@ public sealed class AnalysisPipeline
             ? now
             : null;
 
-        stages[stage] = new StageRecord(stage, status, started, finished, artifact, settingsHash, error);
+        stages[stage] = new StageRecord(stage, status, started, finished, artifact, stageSettingsHash, error);
         var manifest = new JobManifest(
             VeritasJson.SchemaVersion,
             jobId,
             input,
-            settingsHash,
+            overallSettingsHash,
             stages.Values.OrderBy(s => s.Stage).ToList());
         await _jobStore.SaveManifestAsync(jobId, manifest, cancellationToken).ConfigureAwait(false);
     }

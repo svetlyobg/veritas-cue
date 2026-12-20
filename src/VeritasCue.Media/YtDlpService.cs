@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Options;
 using VeritasCue.Core.Abstractions;
 using VeritasCue.Core.Common;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Models;
+using VeritasCue.Core.Settings;
 
 namespace VeritasCue.Media;
 
@@ -20,10 +22,12 @@ public sealed partial class YtDlpService
     };
 
     private readonly IToolLocator _toolLocator;
+    private readonly YtDlpOptions _options;
 
-    public YtDlpService(IToolLocator toolLocator)
+    public YtDlpService(IToolLocator toolLocator, IOptions<YtDlpOptions>? options = null)
     {
         _toolLocator = toolLocator;
+        _options = options?.Value ?? new YtDlpOptions();
     }
 
     public static bool IsHttpUrl(string input)
@@ -70,22 +74,33 @@ public sealed partial class YtDlpService
         string outputTemplate = Path.Combine(jobDirectory, "source.%(ext)s");
         string? metadataJsonLine = null;
 
+        var args = new List<string>
+        {
+            "--no-playlist",
+            "--newline",
+            "--encoding", "utf-8",
+            "--ffmpeg-location", toolsDir,
+            "--no-js-runtimes",
+            "--js-runtimes", $"deno:{denoPath}",
+        };
+
+        if (!string.IsNullOrWhiteSpace(_options.CookiesFromBrowser))
+        {
+            args.Add("--cookies-from-browser");
+            args.Add(_options.CookiesFromBrowser.Trim());
+        }
+
+        args.AddRange([
+            "-f", "bv*[height<=720]+ba/b[height<=720]",
+            "--merge-output-format", "mkv",
+            "-o", outputTemplate,
+            "--print-json",
+            sanitizedUrl,
+        ]);
+
         var request = new ProcessRunRequest(
             FileName: ytDlpPath,
-            Arguments:
-            [
-                "--no-playlist",
-                "--newline",
-                "--encoding", "utf-8",
-                "--ffmpeg-location", toolsDir,
-                "--no-js-runtimes",
-                "--js-runtimes", $"deno:{denoPath}",
-                "-f", "bv*[height<=720]+ba/b[height<=720]",
-                "--merge-output-format", "mkv",
-                "-o", outputTemplate,
-                "--print-json",
-                sanitizedUrl,
-            ],
+            Arguments: args,
             Environment: new Dictionary<string, string>
             {
                 ["PYTHONIOENCODING"] = "utf-8",
