@@ -1,0 +1,198 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using LibVLCSharp.Shared;
+using VeritasCue.App.Converters;
+
+namespace VeritasCue.App.ViewModels;
+
+/// <summary>
+/// Owns <see cref="LibVLC"/> and <see cref="MediaPlayer"/>; throttles <c>TimeChanged</c>
+/// to 10 Hz on the UI dispatcher and implements paused frame-render seek (SPEC §3.5).
+/// </summary>
+public sealed partial class PlayerViewModel : ObservableObject, IDisposable
+{
+    private readonly LibVLC _libVlc;
+    private readonly MediaPlayer _mediaPlayer;
+    private readonly Dispatcher _dispatcher;
+    private LibVLCSharp.Shared.Media? _currentMedia;
+    private long _lastUiDispatchTicks;
+    private volatile bool _pauseAfterSeekRender;
+
+    [ObservableProperty]
+    private double _positionSec;
+
+    [ObservableProperty]
+    private double _durationSec;
+
+    [ObservableProperty]
+    private bool _isPlaying;
+
+    [ObservableProperty]
+    private bool _hasMedia;
+
+    [ObservableProperty]
+    private string _timeDisplay = "00:00.0 / 00:00.0";
+
+    public event Action<double>? PositionUpdated;
+
+    public PlayerViewModel()
+    {
+        _dispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+        _libVlc = new LibVLC("--no-video-title-show", "--quiet");
+        _mediaPlayer = new MediaPlayer(_libVlc);
+
+        _mediaPlayer.TimeChanged += OnTimeChanged;
+        _mediaPlayer.Playing += OnPlaying;
+        _mediaPlayer.Paused += OnPaused;
+        _mediaPlayer.Stopped += OnStopped;
+        _mediaPlayer.EndReached += OnStopped;
+        _mediaPlayer.LengthChanged += OnLengthChanged;
+    }
+
+    public MediaPlayer MediaPlayer => _mediaPlayer;
+
+    public void LoadMedia(string localPath, double? knownDurationSec = null)
+    {
+        if (string.IsNullOrWhiteSpace(localPath) || !File.Exists(localPath))
+        {
+            return;
+        }
+
+        _mediaPlayer.Stop();
+        _currentMedia?.Dispose();
+
+        _currentMedia = new LibVLCSharp.Shared.Media(_libVlc, new Uri(Path.GetFullPath(localPath)));
+        _mediaPlayer.Media = _currentMedia;
+        HasMedia = true;
+        PositionSec = 0.0;
+        if (knownDurationSec is > 0)
+        {
+            DurationSec = knownDurationSec.Value;
+        }
+
+        UpdateTimeDisplay();
+    }
+
+    [RelayCommand]
+    public void TogglePlayPause()
+    {
+        if (!HasMedia)
+        {
+            return;
+        }
+
+        if (_mediaPlayer.IsPlaying)
+        {
+            _mediaPlayer.SetPause(true);
+        }
+        else
+        {
+            _pauseAfterSeekRender = false;
+            _mediaPlayer.Play();
+        }
+    }
+
+    public void SeekTo(TimeSpan position)
+    {
+        if (!HasMedia)
+        {
+            return;
+        }
+
+        long targetMs = Math.Max(0L, (long)position.TotalMilliseconds);
+        if (_mediaPlayer.IsPlaying)
+        {
+            _mediaPlayer.Time = targetMs;
+        }
+        else
+        {
+            // SPEC §3.5: if !IsPlaying, Play() then SetPause(true) after Playing event to render the frame.
+            _pauseAfterSeekRender = true;
+            _mediaPlayer.Play();
+            _mediaPlayer.Time = targetMs;
+        }
+
+        PositionSec = targetMs / 1000.0;
+        UpdateTimeDisplay();
+        PositionUpdated?.Invoke(PositionSec);
+    }
+
+    private void OnPlaying(object? sender, EventArgs e)
+    {
+        if (_pauseAfterSeekRender)
+        {
+            _pauseAfterSeekRender = false;
+            Task.Run(async () =>
+            {
+                await Task.Delay(60).ConfigureAwait(false);
+                _mediaPlayer.SetPause(true);
+            });
+        }
+
+        _dispatcher.BeginInvoke(() => IsPlaying = true);
+    }
+
+    private void OnPaused(object? sender, EventArgs e)
+    {
+        _dispatcher.BeginInvoke(() => IsPlaying = false);
+    }
+
+    private void OnStopped(object? sender, EventArgs e)
+    {
+        _dispatcher.BeginInvoke(() => IsPlaying = false);
+    }
+
+    private void OnLengthChanged(object? sender, MediaPlayerLengthChangedEventArgs e)
+    {
+        if (e.Length > 0)
+        {
+            double dur = e.Length / 1000.0;
+            _dispatcher.BeginInvoke(() =>
+            {
+                DurationSec = dur;
+                UpdateTimeDisplay();
+            });
+        }
+    }
+
+    private void OnTimeChanged(object? sender, MediaPlayerTimeChangedEventArgs e)
+    {
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastUiDispatchTicks) < 100)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _lastUiDispatchTicks, now);
+        double sec = Math.Max(0.0, e.Time / 1000.0);
+
+        _dispatcher.BeginInvoke(() =>
+        {
+            PositionSec = sec;
+            UpdateTimeDisplay();
+            PositionUpdated?.Invoke(sec);
+        });
+    }
+
+    private void UpdateTimeDisplay()
+    {
+        TimeDisplay = $"{SecondsToTimestampConverter.Format(PositionSec)} / {SecondsToTimestampConverter.Format(DurationSec)}";
+    }
+
+    public void Dispose()
+    {
+        _mediaPlayer.TimeChanged -= OnTimeChanged;
+        _mediaPlayer.Playing -= OnPlaying;
+        _mediaPlayer.Paused -= OnPaused;
+        _mediaPlayer.Stopped -= OnStopped;
+        _mediaPlayer.EndReached -= OnStopped;
+        _mediaPlayer.LengthChanged -= OnLengthChanged;
+        _mediaPlayer.Stop();
+        _mediaPlayer.Dispose();
+        _currentMedia?.Dispose();
+        _libVlc.Dispose();
+    }
+}
