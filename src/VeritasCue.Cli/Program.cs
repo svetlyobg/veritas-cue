@@ -5,11 +5,13 @@ using Microsoft.Extensions.Hosting;
 using VeritasCue.Acoustics;
 using VeritasCue.Core.Abstractions;
 using VeritasCue.Core.Exceptions;
+using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Pipeline;
 using VeritasCue.Core.Settings;
 using VeritasCue.Diarization;
 using VeritasCue.Media;
+using VeritasCue.Reporting;
 using VeritasCue.Transcription;
 
 namespace VeritasCue.Cli;
@@ -36,6 +38,8 @@ public static class Program
         builder.Services.AddVeritasTranscription();
         builder.Services.AddVeritasDiarization();
         builder.Services.AddVeritasAcoustics();
+        builder.Services.AddSingleton<CueFusionService>();
+        builder.Services.AddVeritasReporting();
         builder.Services.AddSingleton<AnalysisPipeline>();
 
         using IHost host = builder.Build();
@@ -122,6 +126,8 @@ public static class Program
             string? subjectSpeaker = parseResult.GetValue(subjectOpt);
             bool denoise = parseResult.GetValue(denoiseOpt);
             string model = parseResult.GetValue(modelOpt) ?? "ggml-large-v3-turbo-q5_0.bin";
+            string? outDir = parseResult.GetValue(outOpt);
+            string formatArg = parseResult.GetValue(formatOpt) ?? "json,md";
 
             LanguageMode langMode = lang.ToLowerInvariant() switch
             {
@@ -130,6 +136,27 @@ public static class Program
                 "en" => LanguageMode.En,
                 _ => throw new MediaInvalidException($"Unsupported --lang value '{lang}'. Use auto, bg, or en."),
             };
+
+            Dictionary<string, IReportExporter> exporterMap = services
+                .GetServices<IReportExporter>()
+                .ToDictionary(e => e.Format, StringComparer.OrdinalIgnoreCase);
+
+            List<string> requestedFormats = formatArg
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(f => f.TrimStart('.').ToLowerInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (string fmt in requestedFormats)
+            {
+                if (!exporterMap.ContainsKey(fmt))
+                {
+                    Console.Error.WriteLine($"Error: Unsupported --format '{fmt}'. Supported formats: {string.Join(", ", exporterMap.Keys)}.");
+                    return ExitInputError;
+                }
+            }
+
+            string exportDir = Path.GetFullPath(string.IsNullOrWhiteSpace(outDir) ? "exports" : outDir);
 
             var settings = new AnalysisSettings(
                 LanguageMode: langMode,
@@ -154,12 +181,26 @@ public static class Program
 
             try
             {
-                AcousticsPipelineResult result = await pipeline
-                    .RunThroughAcousticsAsync(input, settings, progress, cancellationToken)
+                FullPipelineResult result = await pipeline
+                    .RunThroughFusionAsync(input, settings, progress, cancellationToken)
                     .ConfigureAwait(false);
 
                 string srtPath = Path.Combine(result.JobDirectory, "transcript.srt");
                 await SrtWriter.WriteAsync(result.Transcript, srtPath, cancellationToken).ConfigureAwait(false);
+
+                var exportedPaths = new List<(string Format, string Path)>();
+                if (requestedFormats.Count > 0)
+                {
+                    Directory.CreateDirectory(exportDir);
+                    foreach (string fmt in requestedFormats)
+                    {
+                        IReportExporter exporter = exporterMap[fmt];
+                        string fileName = ReportFileNamer.BuildFileName(result.Report, fmt);
+                        string exportPath = Path.Combine(exportDir, fileName);
+                        await exporter.ExportAsync(result.Report, exportPath, cancellationToken).ConfigureAwait(false);
+                        exportedPaths.Add((fmt, exportPath));
+                    }
+                }
 
                 Console.Error.WriteLine();
 
@@ -190,10 +231,15 @@ public static class Program
                     Console.WriteLine($"Speakers:   {result.SpeakersJsonPath}");
                 }
                 Console.WriteLine($"Acoustics:  {result.AcousticsJsonPath}");
+                Console.WriteLine($"Report:     {result.ReportJsonPath}");
                 Console.WriteLine($"SRT:        {srtPath}");
+                foreach (var (fmt, path) in exportedPaths)
+                {
+                    Console.WriteLine($"Export ({fmt}): {path}");
+                }
 
                 PrintSpeakerTable(result.Diarization);
-                PrintCueTable(result.Acoustics.Cues);
+                PrintCueTable(result.Report.Cues);
 
                 return ExitOk;
             }

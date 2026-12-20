@@ -13,4 +13,7 @@
     <PackageReference Include="xunit.runner.visualstudio" />
     <PackageReference Include="FluentAssertions" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="Golden\*.golden.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

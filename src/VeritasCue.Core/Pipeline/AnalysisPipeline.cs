@@ -1,5 +1,6 @@
 using VeritasCue.Core.Abstractions;
 using VeritasCue.Core.Exceptions;
+using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Serialization;
 
@@ -45,6 +46,21 @@ public sealed record AcousticsPipelineResult(
     AcousticAnalysis Acoustics,
     string AcousticsJsonPath);
 
+public sealed record FullPipelineResult(
+    string JobId,
+    string JobDirectory,
+    MediaSource Source,
+    MediaProbe Probe,
+    ExtractedAudio Audio,
+    Transcript Transcript,
+    string TranscriptJsonPath,
+    DiarizationResult? Diarization,
+    string? SpeakersJsonPath,
+    AcousticAnalysis Acoustics,
+    string AcousticsJsonPath,
+    AnalysisReport Report,
+    string ReportJsonPath);
+
 public sealed class AnalysisPipeline
 {
     public const string SourceArtifact = "source.json";
@@ -55,6 +71,7 @@ public sealed class AnalysisPipeline
     public const string SpeakersArtifact = "speakers.json";
     public const string AttributedTranscriptArtifact = "transcript.attributed.json";
     public const string AcousticsArtifact = "acoustics.json";
+    public const string ReportArtifact = "report.json";
 
     private const string DefaultSegmentationModel = "diarization/pyannote-segmentation-3-0.onnx";
     private const string DefaultEmbeddingModel = "diarization/wespeaker_en_voxceleb_resnet34.onnx";
@@ -67,6 +84,7 @@ public sealed class AnalysisPipeline
     private readonly IToolLocator? _toolLocator;
     private readonly IAcousticAnalyzer? _acousticAnalyzer;
     private readonly ISpeakerDiarizer? _speakerDiarizer;
+    private readonly CueFusionService _cueFusionService;
 
     public AnalysisPipeline(
         IMediaAcquirer mediaAcquirer,
@@ -76,7 +94,8 @@ public sealed class AnalysisPipeline
         ITranscriber? transcriber = null,
         IToolLocator? toolLocator = null,
         IAcousticAnalyzer? acousticAnalyzer = null,
-        ISpeakerDiarizer? speakerDiarizer = null)
+        ISpeakerDiarizer? speakerDiarizer = null,
+        CueFusionService? cueFusionService = null)
     {
         _mediaAcquirer = mediaAcquirer;
         _mediaProbe = mediaProbe;
@@ -86,6 +105,7 @@ public sealed class AnalysisPipeline
         _toolLocator = toolLocator;
         _acousticAnalyzer = acousticAnalyzer;
         _speakerDiarizer = speakerDiarizer;
+        _cueFusionService = cueFusionService ?? new CueFusionService();
     }
 
     public Task<MediaPipelineResult> RunMediaStagesAsync(
@@ -115,18 +135,142 @@ public sealed class AnalysisPipeline
         return RunThroughDiarizationInternalAsync(input, settings, stageCount: 5, progress, cancellationToken);
     }
 
-    public async Task<AcousticsPipelineResult> RunThroughAcousticsAsync(
+    public Task<AcousticsPipelineResult> RunThroughAcousticsAsync(
         string input,
         AnalysisSettings settings,
         IProgress<PipelineProgress>? progress = null,
         CancellationToken cancellationToken = default)
+    {
+        return RunThroughAcousticsInternalAsync(input, settings, stageCount: 6, progress, cancellationToken);
+    }
+
+    public async Task<FullPipelineResult> RunThroughFusionAsync(
+        string input,
+        AnalysisSettings settings,
+        IProgress<PipelineProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        const int stageCount = 7;
+        AcousticsPipelineResult ac = await RunThroughAcousticsInternalAsync(
+            input,
+            settings,
+            stageCount,
+            progress,
+            cancellationToken).ConfigureAwait(false);
+
+        string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
+        StageHashContext hashContext = BuildHashContext(settings);
+        string fusionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, settings, hashContext);
+
+        var stages = new Dictionary<PipelineStage, StageRecord>();
+        JobManifest? existing = await _jobStore.LoadManifestAsync(ac.JobId, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            foreach (StageRecord rec in existing.Stages)
+            {
+                stages[rec.Stage] = rec;
+            }
+        }
+
+        try
+        {
+            AnalysisReport? report = null;
+            if (CanResume(stages, PipelineStage.Fusion, fusionHash, ac.JobDirectory, ReportArtifact))
+            {
+                report = await _jobStore.ReadArtifactAsync(
+                    ac.JobId,
+                    ReportArtifact,
+                    VeritasJson.Context.AnalysisReport,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (report is null)
+            {
+                await MarkStageAsync(
+                    ac.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Fusion,
+                    StageStatus.Running,
+                    ReportArtifact,
+                    fusionHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 6, stageCount, 0.0, "Fusing cues and building report..."));
+
+                report = _cueFusionService.Fuse(
+                    ac.Source,
+                    ac.Probe,
+                    settings,
+                    ac.Transcript,
+                    ac.Diarization,
+                    ac.Acoustics,
+                    vision: null,
+                    linguistics: null);
+
+                await _jobStore.WriteArtifactAsync(
+                    ac.JobId,
+                    ReportArtifact,
+                    report,
+                    VeritasJson.Context.AnalysisReport,
+                    cancellationToken).ConfigureAwait(false);
+
+                await MarkStageAsync(
+                    ac.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Fusion,
+                    StageStatus.Completed,
+                    ReportArtifact,
+                    fusionHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 6, stageCount, 1.0, "Fusion complete."));
+            }
+            else
+            {
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 6, stageCount, 1.0, "Resumed fused report."));
+            }
+
+            string reportPath = Path.Combine(ac.JobDirectory, ReportArtifact);
+            return new FullPipelineResult(
+                ac.JobId,
+                ac.JobDirectory,
+                ac.Source,
+                ac.Probe,
+                ac.Audio,
+                ac.Transcript,
+                ac.TranscriptJsonPath,
+                ac.Diarization,
+                ac.SpeakersJsonPath,
+                ac.Acoustics,
+                ac.AcousticsJsonPath,
+                report,
+                reportPath);
+        }
+        catch (OperationCanceledException)
+        {
+            await HandleCancellationAsync(ac.JobId, input, overallSettingsHash, stages).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<AcousticsPipelineResult> RunThroughAcousticsInternalAsync(
+        string input,
+        AnalysisSettings settings,
+        int stageCount,
+        IProgress<PipelineProgress>? progress,
+        CancellationToken cancellationToken)
     {
         if (_acousticAnalyzer is null)
         {
             throw new InvalidOperationException("IAcousticAnalyzer is not registered in AnalysisPipeline.");
         }
 
-        const int stageCount = 6;
         DiarizationPipelineResult dia = await RunThroughDiarizationInternalAsync(
             input,
             settings,
