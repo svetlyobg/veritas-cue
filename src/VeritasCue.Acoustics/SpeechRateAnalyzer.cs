@@ -20,21 +20,36 @@ public static class SpeechRateAnalyzer
         IReadOnlyList<FrameFeature> frames,
         bool[] isSpeech,
         double totalDurationSec,
-        IReadOnlyList<TimeRange>? subjectRanges = null)
+        IReadOnlyList<TimeRange>? subjectRanges = null,
+        string? subjectSpeaker = null)
     {
         var words = new List<(double MidSec, int Syllables)>();
         foreach (TranscriptSegment seg in transcript.Segments)
         {
+            if (seg.Overlap ||
+                (!string.IsNullOrWhiteSpace(subjectSpeaker) &&
+                 seg.Speaker is not null &&
+                 !string.Equals(seg.Speaker, subjectSpeaker, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
             LanguageCode lang = seg.Language != LanguageCode.Unknown
                 ? seg.Language
                 : transcript.DetectedLanguage;
 
             foreach (TranscriptWord w in seg.Words)
             {
+                double wMid = 0.5 * (w.StartSec + w.EndSec);
+                if (!BaselineService.IsInRanges(wMid, subjectRanges))
+                {
+                    continue;
+                }
+
                 int syl = LanguageHeuristics.EstimateSyllables(w.Text, lang);
                 if (syl > 0)
                 {
-                    words.Add((0.5 * (w.StartSec + w.EndSec), syl));
+                    words.Add((wMid, syl));
                 }
             }
         }
@@ -56,7 +71,7 @@ public static class SpeechRateAnalyzer
                 continue;
             }
 
-            double speechSec = CountSpeechSeconds(frames, isSpeech, start, end);
+            double speechSec = CountSpeechSeconds(frames, isSpeech, start, end, subjectRanges);
             if (speechSec < MinVoicedSpeechSec)
             {
                 continue;
@@ -91,14 +106,15 @@ public static class SpeechRateAnalyzer
         IReadOnlyList<FrameFeature> frames,
         bool[] isSpeech,
         double startSec,
-        double endSec)
+        double endSec,
+        IReadOnlyList<TimeRange>? subjectRanges)
     {
         int startIdx = Math.Max(0, (int)Math.Floor(startSec / FrameFeatureExtractor.HopSec));
         int endIdx = Math.Min(Math.Min(frames.Count, isSpeech.Length), (int)Math.Ceiling(endSec / FrameFeatureExtractor.HopSec));
         int count = 0;
         for (int i = startIdx; i < endIdx; i++)
         {
-            if (isSpeech[i])
+            if (isSpeech[i] && BaselineService.IsInRanges(0.5 * (frames[i].StartSec + frames[i].EndSec), subjectRanges))
             {
                 count++;
             }

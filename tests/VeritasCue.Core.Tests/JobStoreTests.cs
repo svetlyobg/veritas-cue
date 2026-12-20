@@ -71,24 +71,55 @@ public sealed class JobStoreTests : IDisposable
         AnalysisSettings baseSettings = CreateSettings();
         AnalysisSettings changedDenoise = baseSettings with { Denoise = !baseSettings.Denoise };
 
-        // Acquire, Probe, and Vision do not depend on Denoise
+        // Acquire and Probe do not depend on Denoise
         JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, changedDenoise)
             .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, baseSettings));
         JobStore.ComputeStageSettingsHash(PipelineStage.Probe, changedDenoise)
             .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Probe, baseSettings));
-        JobStore.ComputeStageSettingsHash(PipelineStage.Vision, changedDenoise)
-            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Vision, baseSettings));
 
-        // ExtractAudio and all audio-dependent downstream stages MUST change
+        // ExtractAudio and all downstream stages MUST change
         JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, changedDenoise)
             .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, baseSettings));
         JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, changedDenoise)
             .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Diarize, changedDenoise)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Diarize, baseSettings));
         JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, changedDenoise)
             .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Vision, changedDenoise)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Vision, baseSettings));
         JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, changedDenoise)
             .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, baseSettings));
         JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, changedDenoise)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, baseSettings));
+    }
+
+    [Fact]
+    public void ComputeStageSettingsHash_ChangingSubjectSpeaker_DoesNotInvalidateTranscribeOrDiarize()
+    {
+        AnalysisSettings baseSettings = CreateSettings() with { SubjectSpeaker = "S1" };
+        AnalysisSettings changedSubject = baseSettings with { SubjectSpeaker = "S2" };
+
+        // Stages 0..3b MUST NOT be invalidated
+        JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, changedSubject)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Acquire, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Probe, changedSubject)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Probe, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, changedSubject)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.ExtractAudio, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, changedSubject)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Diarize, changedSubject)
+            .Should().Be(JobStore.ComputeStageSettingsHash(PipelineStage.Diarize, baseSettings));
+
+        // Stages 4..7 MUST be invalidated
+        JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, changedSubject)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Vision, changedSubject)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Vision, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, changedSubject)
+            .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, baseSettings));
+        JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, changedSubject)
             .Should().NotBe(JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, baseSettings));
     }
 

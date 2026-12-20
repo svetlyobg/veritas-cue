@@ -30,7 +30,11 @@ public sealed record AnalysisSettings(
     double BaselineSec,
     IReadOnlyList<TimeRange>? SubjectRanges,
     LlmSettingsSnapshot? Llm,
-    Thresholds Thresholds);
+    Thresholds Thresholds,
+    bool EnableDiarization = true,
+    int? NumSpeakers = null,
+    double DiarizationThreshold = 0.7,
+    string? SubjectSpeaker = null);
 
 public sealed record PipelineProgress(
     PipelineStage Stage,

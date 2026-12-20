@@ -8,6 +8,7 @@
     <ProjectReference Include="..\VeritasCue.Core\VeritasCue.Core.csproj" />
     <ProjectReference Include="..\VeritasCue.Media\VeritasCue.Media.csproj" />
     <ProjectReference Include="..\VeritasCue.Transcription\VeritasCue.Transcription.csproj" />
+    <ProjectReference Include="..\VeritasCue.Diarization\VeritasCue.Diarization.csproj" />
     <ProjectReference Include="..\VeritasCue.Acoustics\VeritasCue.Acoustics.csproj" />
     <ProjectReference Include="..\VeritasCue.Vision\VeritasCue.Vision.csproj" />
     <ProjectReference Include="..\VeritasCue.Llm\VeritasCue.Llm.csproj" />

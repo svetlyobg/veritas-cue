@@ -4,6 +4,7 @@ param(
     [ValidateSet('large-v3-turbo-q5_0', 'large-v3-turbo', 'medium')]
     [string]$WhisperModel = 'large-v3-turbo-q5_0',
     [switch]$SkipVision,
+    [switch]$SkipDiarization,
     [switch]$SkipYtDlp,
     [switch]$Force,
     [string]$ToolsDir = (Join-Path $PSScriptRoot 'tools'),
@@ -61,6 +62,7 @@ $selectedEntries = @()
 foreach ($entry in $manifest.entries) {
     if ($entry.group -eq 'yt-dlp' -and $SkipYtDlp) { continue }
     if ($entry.group -eq 'vision' -and $SkipVision) { continue }
+    if ($entry.group -eq 'diarization' -and $SkipDiarization) { continue }
     if ($entry.group -eq 'whisper' -and $entry.modelKey -ne $WhisperModel) { continue }
     $selectedEntries += $entry
 }
@@ -100,13 +102,24 @@ try {
         }
         else {
             if (-not $downloadCache.ContainsKey($url)) {
-                $archivePath = Join-Path $tempRoot ("archive-" + $downloadCache.Count + ".zip")
+                $isTarBz2 = $url.EndsWith('.tar.bz2', [StringComparison]::OrdinalIgnoreCase)
+                $ext = if ($isTarBz2) { '.tar.bz2' } else { '.zip' }
+                $archivePath = Join-Path $tempRoot ("archive-" + $downloadCache.Count + $ext)
                 Invoke-WebRequest -Uri $url -OutFile $archivePath -UseBasicParsing
                 Verify-Sha256 -FilePath $archivePath -ExpectedSha256 $entry.sha256 -Label "$($entry.name) archive"
                 $downloadCache[$url] = $archivePath
 
                 $extractDir = Join-Path $tempRoot ("extract-" + $extractCache.Count)
-                Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir -Force
+                New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+                if ($isTarBz2) {
+                    & tar -xjf $archivePath -C $extractDir
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "tar -xjf failed with exit code $LASTEXITCODE for $archivePath"
+                    }
+                }
+                else {
+                    Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir -Force
+                }
                 $extractCache[$url] = $extractDir
             }
 
@@ -197,7 +210,7 @@ if (-not $SkipYtDlp) {
     $checks += Add-ToolCheck -Name 'deno' -ExePath (Join-Path $ToolsDir 'deno.exe') -VersionArgs @('--version')
 }
 
-foreach ($entry in $selectedEntries | Where-Object { $_.group -in @('whisper', 'vision') }) {
+foreach ($entry in $selectedEntries | Where-Object { $_.group -in @('whisper', 'vision', 'diarization') }) {
     $targetPath = Resolve-TargetPath -RelativeTarget $entry.target
     $checks += Add-ModelCheck -Name $entry.name -FilePath $targetPath
 }

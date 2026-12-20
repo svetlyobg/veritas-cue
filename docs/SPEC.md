@@ -19,7 +19,7 @@
 | D6 | Video player | `LibVLCSharp.WPF` + `VideoLAN.LibVLC.Windows` | Plays mkv/webm/mov natively, frame-accurate-enough seeking by ms. |
 | D7 | LLM | Provider abstraction: Ollama (default, local), OpenAI-compatible, Anthropic | Local-first. |
 | D8 | Ollama endpoint | Default `POST http://localhost:11434/api/chat` with `format` = JSON schema; `/api/generate` supported as fallback | `/api/chat` separates system/user roles cleanly; JSON-schema `format` gives structured output. |
-| D9 | Diarization | **Not in MVP.** Single-subject assumption + user-selectable "subject time ranges". Optional Milestone 9 via `sherpa-onnx` (native, has .NET bindings). | whisper.cpp has no robust multilingual diarization. |
+| D9 | Diarization | **In scope (M3.5).** Local speaker diarization via `sherpa-onnx` (`OfflineSpeakerDiarization`: pyannote segmentation 3.0 + speaker-embedding model + clustering). One speaker is the **subject**; baseline and cues are computed for the subject only. Manual `SubjectRanges` remain as an override/fallback. | whisper.cpp has no robust multilingual diarization; without speaker separation baselines mix voices and question/answer structure is lost. |
 | D10 | Persistence | Per-job working folder with stage artifacts as JSON; no database | Debuggable, resumable. |
 
 ---
@@ -58,6 +58,7 @@ flowchart TB
     WD[whisper.dll + ggml*.dll<br/>via Whisper.net.Runtime]
     CV[OpenCvSharpExtern.dll<br/>via OpenCvSharp4.runtime.win]
     VLC[libvlc.dll + plugins/<br/>via VideoLAN.LibVLC.Windows]
+    SO[sherpa-onnx-c-api.dll + onnxruntime.dll<br/>via org.k2fsa.sherpa.onnx]
   end
 
   subgraph PROC["Subprocesses (tools/)"]
@@ -76,6 +77,7 @@ flowchart TB
   MED --> YT --> DN
   YT --> FF
   PL --> TRN --> WD
+  PL --> DIA[VeritasCue.Diarization<br/>SpeakerDiarizer, SpeakerAssigner] --> SO
   PL --> AC
   PL --> VIS --> CV
   PL --> LLM --> OL
@@ -93,10 +95,11 @@ flowchart TB
 | 0 | `acquire` | file path or URL | `source.<ext>`, `source.json` (`MediaSource`) | `YtDlpService` / copy-or-reference |
 | 1 | `probe` | source | `probe.json` (`MediaProbe`) | `FfprobeService` |
 | 2 | `extract-audio` | source | `audio.wav` (16 kHz, mono, s16le) + `audio-denoised.wav` (optional) | `FfmpegService` |
-| 3 | `transcribe` | `audio[-denoised].wav` | `transcript.json` (`Transcript`) | `WhisperTranscriber` |
-| 4 | `acoustics` | `audio.wav` + transcript | `acoustics.json` (`AcousticAnalysis`) | `AcousticAnalyzer` |
+| 3 | `transcribe` | `audio[-denoised].wav` | `transcript.json` (`Transcript`, no speakers) | `WhisperTranscriber` |
+| 3b | `diarize` | `audio.wav` + `transcript.json` | `speakers.json` (`DiarizationResult`) + `transcript.attributed.json` (`Transcript` with `Speaker` on every segment) | `SpeakerDiarizer`, `SpeakerAssigner` |
+| 4 | `acoustics` | `audio.wav` + attributed transcript + subject | `acoustics.json` (`AcousticAnalysis`) | `AcousticAnalyzer` |
 | 5 | `vision` (optional) | source video | `vision.json` (`VisionAnalysis`) | `VisionAnalyzer` |
-| 6 | `linguistics` | transcript | `linguistics.json` (`LinguisticAnalysis`) | `LinguisticAnalyzer` |
+| 6 | `linguistics` | attributed transcript + subject | `linguistics.json` (`LinguisticAnalysis`) | `LinguisticAnalyzer` |
 | 7 | `fusion` | 3–6 | `report.json` (`AnalysisReport`) | `CueFusionService` |
 | 8 | `export` (on demand) | report | `exports/<name>.json`, `exports/<name>.md` | `ReportExporter` |
 
@@ -110,12 +113,13 @@ Stages 4, 5, 6 are independent after stage 3 and MAY run concurrently (`Task.Whe
   - `acquire`, `probe`: none (source identity only)
   - `extract-audio`: `Denoise`, audio stream index
   - `transcribe`: + `LanguageMode`, `WhisperModel` (file name + size)
-  - `acoustics`: + `BaselineSec`, `SubjectRanges`, acoustic `Thresholds`
-  - `vision`: `EnableVision`, `BaselineSec`, `SubjectRanges`, vision `Thresholds`
-  - `linguistics`: transcript hash + `EnableLlm`, `Llm` snapshot, LLM `Thresholds`, prompt files hash
+  - `diarize`: + `EnableDiarization`, `NumSpeakers`, `DiarizationThreshold`, segmentation/embedding model file names + sizes
+  - `acoustics`: + (diarize hash) `SubjectSpeaker`, `BaselineSec`, `SubjectRanges`, acoustic `Thresholds`
+  - `vision`: `EnableVision`, (diarize hash) `SubjectSpeaker`, `BaselineSec`, `SubjectRanges`, vision `Thresholds`
+  - `linguistics`: attributed-transcript hash + `SubjectSpeaker` + `EnableLlm`, `Llm` snapshot, LLM `Thresholds`, prompt files hash
   - `fusion`: hashes of all its inputs
 - `job.json` (`JobManifest`) lists each stage: `status` (`Pending|Running|Completed|Failed|Skipped`), `startedUtc`, `finishedUtc`, `artifact`, `settingsHash`, `error`.
-- On start, a stage whose artifact exists and whose `settingsHash` matches is skipped. Changing only LLM settings re-runs 6–7 only.
+- On start, a stage whose artifact exists and whose `settingsHash` matches is skipped. Changing only LLM settings re-runs 6–7 only. Changing only `SubjectSpeaker` re-runs 4–7 (never transcription or diarization).
 - Artifacts written atomically: write `*.tmp` → `File.Move(tmp, final, overwrite: true)`.
 
 ### 1.4 Threading model
@@ -154,6 +158,7 @@ Stages 4, 5, 6 are independent after stage 3 and MAY run concurrently (`Task.Whe
 | `Serilog.Extensions.Hosting` | 10.0.0 | App, Cli |
 | `Serilog.Sinks.File` | 8.0.0 | App, Cli |
 | `System.CommandLine` | 3.0.1 | Cli |
+| `org.k2fsa.sherpa.onnx` | 2.0.4 | Diarization (managed API; native win-x64 runtime comes with it — verify in M3.5 spike that `sherpa-onnx-c-api.dll` and `onnxruntime.dll` land in `runtimes/win-x64/native`) |
 | `xunit` | 2.9.3 | tests |
 | `FluentAssertions` | 8.12.1 | tests (note: v8 has a commercial license for non-OSS use; this repo is MIT/OSS — acceptable; otherwise use `Shouldly`) |
 
@@ -171,8 +176,12 @@ Rules:
 | `ggml-large-v3-turbo-q5_0.bin` (**default**, ~575 MB), `ggml-large-v3-turbo.bin` (~1.6 GB), `ggml-medium.bin` (~1.5 GB, fallback) | `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/<file>` | `models/whisper/` |
 | `face_detection_yunet_2023mar.onnx` | opencv_zoo on GitHub (`models/face_detection_yunet/`) | `models/vision/` |
 | `lbfmodel.yaml` | `kurnianggoro/GSOC2017` on GitHub (`data/lbfmodel.yaml`) | `models/vision/` |
+| `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2` → `model.onnx` | `https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2` (extract with `tar -xjf`, built into Windows 10+) | `models/diarization/pyannote-segmentation-3-0.onnx` |
+| `wespeaker_en_voxceleb_resnet34.onnx` (default embedding) | `https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx` (note: `recongition` is the real tag spelling) | `models/diarization/` |
+| `nemo_en_titanet_small.onnx` (alternative embedding) | same release, `nemo_en_titanet_small.onnx` | `models/diarization/` |
 
 `setup.ps1` contract:
+- Diarization models are group `diarization`; `-SkipDiarization` skips them.
 - Params: `-WhisperModel <large-v3-turbo-q5_0|large-v3-turbo|medium>` (default `large-v3-turbo-q5_0`; `tiny/base/small` are deliberately not offered — too many Bulgarian ASR/punctuation errors that degrade the LLM stage), `-SkipVision`, `-SkipYtDlp`, `-Force`, `-ToolsDir`, `-ModelsDir`.
 - Reads `tools/manifest.json`: `{ name, url, sha256 (nullable), extractFrom (nullable), target }`. If `sha256` is set, verify with `Get-FileHash` and fail hard on mismatch. "latest" URLs have `sha256: null` and print the computed hash.
 - Uses `Invoke-WebRequest -UseBasicParsing`, `$ProgressPreference='SilentlyContinue'`, `Expand-Archive` to a temp dir then copies only the needed exe.
@@ -212,6 +221,7 @@ veritas-cue/
 │  └─ .gitkeep
 ├─ models/
 │  ├─ whisper/.gitkeep
+│  ├─ diarization/.gitkeep
 │  └─ vision/.gitkeep
 ├─ samples/
 │  ├─ README.md                    # how to get test clips; no media committed
@@ -226,6 +236,7 @@ veritas-cue/
 │  ├─ VeritasCue.Core/
 │  ├─ VeritasCue.Media/
 │  ├─ VeritasCue.Transcription/
+│  ├─ VeritasCue.Diarization/
 │  ├─ VeritasCue.Acoustics/
 │  ├─ VeritasCue.Vision/
 │  ├─ VeritasCue.Llm/
@@ -274,12 +285,13 @@ veritas-cue/
 Core            ← (nothing)
 Media           → Core
 Transcription   → Core
+Diarization     → Core
 Acoustics       → Core
 Vision          → Core
 Llm             → Core
 Reporting       → Core
-Cli             → Core, Media, Transcription, Acoustics, Vision, Llm, Reporting
-App             → Core, Media, Transcription, Acoustics, Vision, Llm, Reporting
+Cli             → Core, Media, Transcription, Diarization, Acoustics, Vision, Llm, Reporting
+App             → Core, Media, Transcription, Diarization, Acoustics, Vision, Llm, Reporting
 ```
 `Core` defines all interfaces and DTOs; implementations live in leaf projects; composition root is `Cli/Program.cs` and `App/App.xaml.cs` via `IServiceCollection` extension methods (`AddVeritasMedia()`, `AddVeritasTranscription()`, …) — one per leaf project in a `ServiceCollectionExtensions.cs`.
 
@@ -323,6 +335,15 @@ App             → Core, Media, Transcription, Acoustics, Vision, Llm, Reportin
 | `WhisperFactoryProvider` | Lazy singleton `WhisperFactory`, runtime order, disposal. |
 | `LanguageDetector` | Global + per-chunk language detection for code-switching. |
 | `WordAssembler` | Tokens → words; UTF‑8 integrity checks (6.4). |
+
+**VeritasCue.Diarization**
+| Type | Responsibility |
+|------|----------------|
+| `DiarizationOptions` | Model paths, `NumSpeakers` (null = auto), `Threshold` (default 0.5, calibrate in spike), `MinDurationOnSec` 0.3, `MinDurationOffSec` 0.5, `WindowShiftRatio` 0.1. |
+| `SpeakerDiarizer : ISpeakerDiarizer` | Load 16 kHz float samples, run `OfflineSpeakerDiarization.ProcessWithCallback` (progress → `StageFraction`), map to `SpeakerTurn`s with ids `S1..Sn` ordered by first appearance. Model instance created per job and disposed (it is not thread-safe). |
+| `SpeakerAssigner` | Assign each transcript word to the speaker turn with max overlap; split a Whisper segment at word boundaries when the speaker changes inside it (new ids `s0012a`, `s0012b`); mark words overlapped by ≥ 2 speakers for > 50 % of their duration as `Overlap`. |
+| `SubjectSelector` | Default subject = speaker with the most speech seconds; ties → speaker with the longest single turn. Overridden by `SubjectSpeaker`. |
+| `SpeakerStats` | Per speaker: total speech, turn count, mean turn length, F0 median (for UI labels like "S2 · 58 % · ~140 Hz"). |
 
 **VeritasCue.Acoustics**
 | `WavReader` | NAudio `WaveFileReader` → `float[]` (verify 16 kHz mono). |
@@ -406,7 +427,7 @@ Cue color map (fixed, dark-theme friendly, also used in Markdown legend):
 | Category | Hex | Lane |
 |----------|-----|------|
 | `VocalPitch`, `VocalEnergy` | `#FF8C42` | Vocal |
-| `Pause` | `#4EA8DE` | Pause |
+| `Pause`, `ResponseLatency` | `#4EA8DE` | Pause |
 | `SpeechRate` | `#48BFE3` | Rate |
 | `Blink`, `Gaze`, `HeadMovement` | `#B5179E` | Face |
 | `Hedging`, `Evasive`, `Deflection`, `PronounShift`, `TenseShift` | `#F9C74F` | Linguistic |
@@ -438,11 +459,13 @@ Severity maps to opacity: Low 0.45, Medium 0.7, High 1.0.
 public enum LanguageCode { Unknown, Bg, En }
 public enum SourceKind { LocalFile, YouTube }
 public enum CueCategory { VocalPitch, VocalEnergy, Pause, SpeechRate, Blink, Gaze, HeadMovement,
-                          Hedging, Evasive, Deflection, PronounShift, TenseShift, Contradiction }
+                          Hedging, Evasive, Deflection, PronounShift, TenseShift, Contradiction,
+                          ResponseLatency }   // drawn in the Pause lane
 public enum CueSource { Acoustic, Vision, Llm, Lexicon }
 public enum Severity { Low, Medium, High }
 public enum QualityFlag { Ok, LowSnr, Clipping, NoSpeech, ShortBaseline, NoFace, MultipleFaces,
-                          MultipleSpeakersSuspected, LowAsrConfidence, LlmUnavailable }
+                          MultipleSpeakersSuspected, LowAsrConfidence, LlmUnavailable,
+                          DiarizationUnavailable, OverlappingSpeech, SubjectUncertain }
 
 public sealed record MediaSource(SourceKind Kind, string OriginalInput, string LocalPath,
     string? Title, string? Uploader, string? VideoId, DateTimeOffset AcquiredUtc);
@@ -456,7 +479,19 @@ public sealed record TranscriptWord(string Id, string Text, double StartSec, dou
 
 public sealed record TranscriptSegment(string Id, double StartSec, double EndSec, string Text,
     LanguageCode Language, float AvgProbability, float NoSpeechProbability,
-    IReadOnlyList<TranscriptWord> Words);
+    IReadOnlyList<TranscriptWord> Words,
+    string? Speaker = null,            // "S1".."Sn"; null before diarization
+    bool Overlap = false);             // overlapping speech inside this segment
+
+public sealed record SpeakerTurn(string Speaker, double StartSec, double EndSec);
+
+public sealed record SpeakerInfo(string Id, string? Label,   // Label is user-editable, e.g. "Интервюиращ"
+    double TotalSpeechSec, int TurnCount, double? F0MedianHz);
+
+public sealed record DiarizationResult(string SchemaVersion, bool Enabled,
+    int NumSpeakers, bool NumSpeakersWasGiven, string SubjectSpeaker,
+    IReadOnlyList<SpeakerInfo> Speakers, IReadOnlyList<SpeakerTurn> Turns,
+    double OverlapSec, IReadOnlyList<QualityFlag> Quality);
 
 public sealed record Transcript(string SchemaVersion, LanguageCode DetectedLanguage,
     IReadOnlyDictionary<LanguageCode, double> LanguageShare,   // share of speech seconds
@@ -489,7 +524,8 @@ public sealed record Evidence(string? SegmentId, string? Quote,
 public sealed record Cue(string Id, CueCategory Category, CueSource Source, Severity Severity,
     double Confidence,          // 0..1
     double StartSec, double EndSec, string Title, string Explanation,
-    IReadOnlyList<Evidence> Evidence, IReadOnlyList<string> RelatedCueIds);
+    IReadOnlyList<Evidence> Evidence, IReadOnlyList<string> RelatedCueIds,
+    string? Speaker = null);           // always the subject in MVP; kept for future multi-subject
 
 public sealed record Claim(string Id, string SegmentId, string Text, string? Subject,
     string? TimeReference, string? Place, IReadOnlyList<string> Quantities);
@@ -502,6 +538,7 @@ public sealed record TimelineLane(string Name, string ColorHex, IReadOnlyList<st
 
 public sealed record AnalysisReport(string SchemaVersion, string AppVersion, DateTimeOffset CreatedUtc,
     MediaSource Source, MediaProbe Probe, AnalysisSettings Settings, Transcript Transcript,
+    DiarizationResult? Diarization,
     AcousticAnalysis Acoustics, VisionAnalysis? Vision, LinguisticAnalysis? Linguistics,
     IReadOnlyList<Cue> Cues,                 // fused, sorted by StartSec
     IReadOnlyList<TimelineLane> Lanes,
@@ -509,7 +546,9 @@ public sealed record AnalysisReport(string SchemaVersion, string AppVersion, Dat
 
 public sealed record AnalysisSettings(LanguageMode LanguageMode, string WhisperModel,
     bool Denoise, bool EnableVision, bool EnableLlm, double BaselineSec,
-    IReadOnlyList<TimeRange>? SubjectRanges, LlmSettingsSnapshot? Llm, Thresholds Thresholds);
+    IReadOnlyList<TimeRange>? SubjectRanges, LlmSettingsSnapshot? Llm, Thresholds Thresholds,
+    bool EnableDiarization = true, int? NumSpeakers = null, double DiarizationThreshold = 0.5,
+    string? SubjectSpeaker = null);    // null = auto (SubjectSelector)
 
 public enum LanguageMode { Auto, AutoCodeSwitch, Bg, En }
 public sealed record TimeRange(double StartSec, double EndSec);
@@ -598,10 +637,11 @@ public sealed record StageRecord(PipelineStage Stage, StageStatus Status, DateTi
 1. Title, source, duration, date, languages, model names.
 2. **Disclaimer** block (blockquote, bold).
 3. Data-quality section (SNR, flags, baseline window, fallback notice).
+3a. Speakers table (id, label, speech %, turns, F0 median) and which one is the analyzed subject.
 4. Summary table: count per category and severity.
 5. Cue list ordered by time: `### [mm:ss.f–mm:ss.f] <Category> (<severity>, conf 0.xx)` + explanation + quoted evidence + metrics.
 6. Contradiction pairs with both quotes and timestamps.
-7. Full transcript with segment timestamps; segments with cues marked `⚑`.
+7. Full transcript with segment timestamps and speaker labels (`**S2 (subject):**`); segments with cues marked `⚑`.
 8. Method notes (thresholds used) and limitations.
 
 ---
@@ -621,7 +661,12 @@ return no cue. An empty list is a correct and common answer.
 
 INPUT FORMAT
 You receive a window of transcript lines:
-  [segmentId] [start-end seconds] [lang] text
+  [segmentId] [start-end seconds] [speaker] [lang] text
+The header names the SUBJECT speaker (e.g. SUBJECT = S2). Other speakers are usually
+interviewers or other participants. Report cues ONLY on the SUBJECT's lines. Use other
+speakers' lines to understand which question is being answered: "evasive" and
+"deflection" require a question from another speaker (or a restated question) right
+before the subject's answer.
 Lines marked CONTEXT are for understanding only; never report cues on them.
 The transcript comes from automatic speech recognition and may contain recognition
 errors, missing punctuation and wrong word boundaries. Never treat a likely
@@ -684,6 +729,7 @@ OUTPUT RULES
 ### 5.2 User message template (Pass A)
 ```
 Language mode: {{languageMode}}   Primary language: {{primaryLanguage}}
+SUBJECT = {{subjectSpeaker}}   Speakers: {{speakerList}}
 Window {{index}}/{{count}}, {{startSec}}–{{endSec}} s.
 
 CONTEXT (previous lines, do not report):
@@ -695,7 +741,7 @@ ANALYZE:
 
 ### 5.3 Pass B — claim extraction (task prompt)
 ```
-Extract atomic factual claims the speaker makes about events, times, places, people,
+Extract atomic factual claims the SUBJECT speaker makes (ignore other speakers' lines) about events, times, places, people,
 quantities and their own actions. One claim = one checkable statement.
 Skip opinions, feelings, rhetorical questions and claims about the future.
 Keep "text" in the original language. Normalize times ("в 8 вечерта" -> timeReference "20:00")
@@ -781,7 +827,10 @@ Configurable; ship default `gemma3:12b` and document alternatives (`qwen3:14b`, 
 - **Pitch octave errors**: discard F0 values outside [0.5×, 2×] the running median of last 0.5 s.
 - **Pauses**: only gaps between words of the *same* speaker turn (no turn detection in MVP → any gap inside a segment or between consecutive segments with < 3 s gap); pause cue if `gap ≥ max(MinPauseSec, PauseVsBaselineFactor × baseline.PauseP95)`. Gaps > 5 s are "silence", not cues.
 - **Speech rate**: syllables from words; bg syllable count = number of vowels `[аъоуеиюя]` (+ `ѝ`), en = vowel-group heuristic with silent-e rule. Windows with < 2 s voiced speech skipped.
-- **Multiple speakers**: heuristic `MultipleSpeakersSuspected` if F0 median of 10 s windows forms two clusters > 40 Hz apart covering ≥ 20 % each (k-means k=2 on window medians). UI then prompts: "Select the subject's time ranges" (`SubjectRanges`); stages 4–6 restrict to those ranges. Without user action, the report shows a prominent warning.
+- **Multiple speakers** (with diarization, default): all acoustic features, the baseline and cues use **only the subject's turns**. Baseline = first `BaselineSec` of the subject's speech. Pauses are measured only inside subject turns. Segments with `Overlap = true` are excluded from acoustic cues.
+- **Response latency**: gap between the end of another speaker's turn and the start of the subject's next turn. `ResponseLatency` cue if gap ≥ max(1.0 s, `PauseVsBaselineFactor` × subject's baseline median response latency) and the other speaker's turn ended with a question (`?` in the transcript or a rising-F0 final 300 ms) — otherwise not a cue. Needs ≥ 3 measured latencies in the baseline window, else only the absolute 1.0 s rule with confidence × 0.5. Negative gaps (interruptions/overlap) are not cues.
+- **Diarization disabled or failed** (`DiarizationUnavailable`): fall back to the F0 heuristic `MultipleSpeakersSuspected` (k-means k=2 on 10 s window F0 medians, clusters > 40 Hz apart, ≥ 20 % each) and manual `SubjectRanges`; without user action the report shows a prominent warning.
+- `SubjectRanges` (manual), when set, intersect with the subject's turns.
 
 ### 6.7 LLM edge cases
 - Windows: ~60 s or ≤ 1,200 tokens (estimate chars/3.5 for Cyrillic, chars/4 for Latin), aligned to segment boundaries, with 2 previous segments as CONTEXT.
@@ -845,6 +894,15 @@ Each milestone ends with: `dotnet build -c Release` with zero warnings, `dotnet 
 **Done when:** a 2-min bg sample and a 2-min en sample produce correct Cyrillic/Latin text with word timestamps (spot-check 10 words ±0.3 s).
 **This is the MVP console pipeline milestone.**
 
+### M3.5 — Speaker diarization (inserted after M4 was built; do BEFORE M5)
+1. Spike: add `org.k2fsa.sherpa.onnx` 2.0.4, extend `setup.ps1`/`manifest.json` (group `diarization`, pinned sha256). On the user's real clips (≥ 1 two-person interview, 1 single speaker, 1 with 3+ speakers if available) compare `wespeaker_en_voxceleb_resnet34` vs `nemo_en_titanet_small`, and `Threshold` ∈ {0.4, 0.5, 0.6, 0.7} with `NumSpeakers = null`. Record: detected speaker count vs truth, rough turn-boundary error, RTF. Choose defaults; record in DECISIONS.md.
+2. Models & enums from 4.2 (`SpeakerTurn`, `SpeakerInfo`, `DiarizationResult`, new fields, `ResponseLatency`, new `QualityFlag`s, `PipelineStage.Diarize` inserted after `Transcribe`); regenerate `analysis-report.schema.json`.
+3. `VeritasCue.Diarization` project (3.3), stage `diarize` (1.2) with per-stage hash (1.3).
+4. Rework M4 code: `BaselineService`, `PauseDetector`, `SpeechRateAnalyzer`, `AcousticCueDetector` take the attributed transcript + subject; add `ResponseLatency`; keep the F0 heuristic only as fallback.
+5. CLI: `--speakers <n>`, `--subject S2`, `--no-diarization`; print a speaker table (id, speech %, turns, F0 median) and which one is the subject.
+6. Tests: `SpeakerAssigner` (segment split at speaker change, overlap marking), `SubjectSelector`, response-latency rule (question vs statement), hash invalidation (`SubjectSpeaker` change must not invalidate `transcribe`/`diarize`).
+**Done when:** on a two-person interview the subject is auto-selected correctly, the transcript shows speaker labels, and acoustic cues fall only inside subject turns.
+
 ### M4 — Acoustic analysis
 1. `WavReader`, `FrameFeatureExtractor`, `YinPitchTracker`, `EnergyVad`, `SnrEstimator`, `PauseDetector`, `SpeechRateAnalyzer`, `BaselineService`, `AcousticCueDetector`, `AcousticAnalyzer`.
 2. Unit tests with synthetic signals: 200 Hz sine → F0 200±2 Hz; 100→250 Hz chirp; injected 1.5 s silence → one pause cue; white noise at −30 dBFS → SNR flag.
@@ -866,9 +924,10 @@ Each milestone ends with: `dotnet build -c Release` with zero warnings, `dotnet 
 2. `PlayerViewModel` + `VideoView` (3.5); `TranscriptViewModel` with click-to-seek and current-row highlight.
 3. `TimelineControl` (lanes, colors, zoom, playhead, click-to-seek, tooltip).
 4. Progress/cancel bar bound to `PipelineProgress`; error banner with details.
-5. Settings page (whisper model picker from `models/whisper/*.bin`, default `ggml-large-v3-turbo-q5_0.bin`, language mode, vision toggle, LLM provider/endpoint/model, "Test connection", thresholds, baseline seconds).
-6. Export menu (JSON/MD via `SaveFileDialog`, default folder `exports/`).
-7. Open previous job (`File → Open report…` loads `report.json`).
+5. Speakers panel: list speakers (id, editable label, speech %, color), subject picker (changing it re-runs 4–7 only), speaker color stripe in the transcript and a thin speaker lane on the timeline; cues of non-subject speakers are never shown.
+6. Settings page (diarization on/off, number of speakers or auto, threshold; whisper model picker from `models/whisper/*.bin`, default `ggml-large-v3-turbo-q5_0.bin`, language mode, vision toggle, LLM provider/endpoint/model, "Test connection", thresholds, baseline seconds).
+7. Export menu (JSON/MD via `SaveFileDialog`, default folder `exports/`).
+8. Open previous job (`File → Open report…` loads `report.json`).
 **Done when:** full flow works on bg and en samples; seeking from transcript and timeline lands within 0.5 s.
 
 ### M8 — Vision module (optional toggle)
@@ -877,9 +936,9 @@ Each milestone ends with: `dotnet build -c Release` with zero warnings, `dotnet 
 3. Face lane appears in the timeline only when enabled and `FaceCoverage ≥ 0.5`.
 
 ### M9 — Hardening & optional extras
-1. Subject time ranges UI + multi-speaker heuristic (6.6).
+1. Manual `SubjectRanges` UI (drag on timeline) as override/fallback for diarization.
 2. Optional GPU runtimes (`-p:WhisperGpu=Cuda|Vulkan`), `native/whisper.cpp/build-whisper.ps1`.
-3. Optional diarization spike with `sherpa-onnx` (decide go/no-go).
+3. Diarization quality: optional face↔speaker linking (active-speaker via mouth-landmark motion) so vision cues follow the subject when several faces are on screen.
 4. Performance pass: whisper threads = physical cores; vision sampling adaptive.
 
 ### M10 — Packaging & GitHub Release

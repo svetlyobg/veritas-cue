@@ -1,0 +1,248 @@
+using VeritasCue.Core.Baseline;
+using VeritasCue.Core.Models;
+
+namespace VeritasCue.Acoustics;
+
+/// <summary>
+/// Detects <see cref="CueCategory.ResponseLatency"/> cues per SPEC §6.6:
+/// gap between the end of another speaker's turn and the start of the subject's next turn,
+/// gated by a question ending (<c>?</c> in transcript or rising-F0 final 300 ms).
+/// </summary>
+public static class ResponseLatencyDetector
+{
+    public const double MinLatencyCueSec = 1.0;
+    public const double MaxLatencySec = 10.0;
+    public const int MinBaselineLatencies = 3;
+    public const double FinalRisingWindowSec = 0.30;
+    public const double MinRisingF0DeltaHz = 15.0;
+    public const double MinRisingF0Ratio = 1.10;
+
+    public static IReadOnlyList<Cue> Detect(
+        IReadOnlyList<SpeakerTurn> turns,
+        string subjectSpeaker,
+        Transcript transcript,
+        IReadOnlyList<AcousticFrameSample> frames,
+        BaselineStats baseline,
+        Thresholds thresholds,
+        bool isLowSnr)
+    {
+        if (turns.Count < 2 || string.IsNullOrWhiteSpace(subjectSpeaker))
+        {
+            return [];
+        }
+
+        List<SpeakerTurn> ordered = turns
+            .OrderBy(t => t.StartSec)
+            .ThenBy(t => t.EndSec)
+            .ToList();
+
+        var pairs = new List<(SpeakerTurn Prompt, SpeakerTurn Answer, double GapSec)>();
+        for (int i = 1; i < ordered.Count; i++)
+        {
+            SpeakerTurn prev = ordered[i - 1];
+            SpeakerTurn curr = ordered[i];
+
+            if (string.Equals(prev.Speaker, subjectSpeaker, StringComparison.Ordinal) ||
+                !string.Equals(curr.Speaker, subjectSpeaker, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            double gap = curr.StartSec - prev.EndSec;
+            // Negative gaps (interruptions/overlap) and very long unrelated silences are not cues.
+            if (gap < 0.0 || gap > MaxLatencySec)
+            {
+                continue;
+            }
+
+            pairs.Add((prev, curr, gap));
+        }
+
+        if (pairs.Count == 0)
+        {
+            return [];
+        }
+
+        List<double> baselineLatencies = pairs
+            .Where(p => p.Answer.StartSec >= baseline.WindowStartSec && p.Prompt.EndSec <= baseline.WindowEndSec)
+            .Select(p => p.GapSec)
+            .ToList();
+
+        bool hasBaseline = baselineLatencies.Count >= MinBaselineLatencies;
+        double baselineMedian = hasBaseline ? RobustStats.Median(baselineLatencies) : 0.0;
+        double cutoffSec = hasBaseline
+            ? Math.Max(MinLatencyCueSec, thresholds.PauseVsBaselineFactor * baselineMedian)
+            : MinLatencyCueSec;
+
+        var cues = new List<Cue>();
+        foreach (var (prompt, answer, gap) in pairs)
+        {
+            if (gap < cutoffSec)
+            {
+                continue;
+            }
+
+            bool qPunct = EndedWithQuestionMark(transcript, prompt);
+            bool qF0 = HasRisingFinalF0(frames, prompt);
+            if (!qPunct && !qF0)
+            {
+                continue;
+            }
+
+            double ratio = cutoffSec > 0 ? gap / cutoffSec : 1.0;
+            Severity severity = ratio >= 2.0 ? Severity.High
+                : ratio >= 1.35 ? Severity.Medium
+                : Severity.Low;
+
+            double confidence = Math.Clamp(0.65 + (0.20 * (ratio - 1.0)), 0.60, 0.92);
+            if (!hasBaseline)
+            {
+                confidence *= 0.5;
+            }
+
+            if (isLowSnr)
+            {
+                confidence *= 0.5;
+            }
+
+            TranscriptSegment? answerSeg = FindBestSegment(transcript, answer.StartSec, answer.EndSec, subjectSpeaker);
+            var metrics = new Dictionary<string, double>
+            {
+                ["latencySec"] = Math.Round(gap, 3),
+                ["thresholdSec"] = Math.Round(cutoffSec, 3),
+                ["baselineSampleCount"] = baselineLatencies.Count,
+                ["questionByPunctuation"] = qPunct ? 1.0 : 0.0,
+                ["questionByRisingF0"] = qF0 ? 1.0 : 0.0,
+            };
+            if (hasBaseline)
+            {
+                metrics["baselineMedianSec"] = Math.Round(baselineMedian, 3);
+            }
+
+            string explanation = hasBaseline
+                ? $"{gap:0.00} s response latency after question from {prompt.Speaker}; baseline median is {baselineMedian:0.00} s (threshold {cutoffSec:0.00} s)."
+                : $"{gap:0.00} s response latency after question from {prompt.Speaker} (threshold {cutoffSec:0.00} s; insufficient baseline turns).";
+
+            cues.Add(new Cue(
+                Id: string.Empty,
+                Category: CueCategory.ResponseLatency,
+                Source: CueSource.Acoustic,
+                Severity: severity,
+                Confidence: Math.Round(confidence, 3),
+                StartSec: Math.Round(prompt.EndSec, 3),
+                EndSec: Math.Round(answer.StartSec, 3),
+                Title: "Delayed response after question",
+                Explanation: explanation,
+                Evidence: [new Evidence(answerSeg?.Id, answerSeg?.Text, metrics)],
+                RelatedCueIds: [],
+                Speaker: subjectSpeaker));
+        }
+
+        return cues;
+    }
+
+    public static bool EndedWithQuestionMark(Transcript transcript, SpeakerTurn promptTurn)
+    {
+        TranscriptSegment? lastMatching = null;
+        foreach (TranscriptSegment seg in transcript.Segments)
+        {
+            double ov = Math.Min(seg.EndSec, promptTurn.EndSec + 0.25) - Math.Max(seg.StartSec, promptTurn.StartSec - 0.25);
+            if (ov <= 0.0)
+            {
+                continue;
+            }
+
+            if (seg.Speaker is not null && !string.Equals(seg.Speaker, promptTurn.Speaker, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (lastMatching is null || seg.EndSec >= lastMatching.EndSec)
+            {
+                lastMatching = seg;
+            }
+        }
+
+        if (lastMatching is null || string.IsNullOrWhiteSpace(lastMatching.Text))
+        {
+            return false;
+        }
+
+        string trimmed = lastMatching.Text.TrimEnd();
+        return trimmed.EndsWith('?') ||
+               trimmed.EndsWith("?\"", StringComparison.Ordinal) ||
+               trimmed.EndsWith("?»", StringComparison.Ordinal);
+    }
+
+    public static bool HasRisingFinalF0(IReadOnlyList<AcousticFrameSample> frames, SpeakerTurn promptTurn)
+    {
+        if (frames.Count == 0)
+        {
+            return false;
+        }
+
+        double winEnd = promptTurn.EndSec;
+        double winStart = Math.Max(promptTurn.StartSec, winEnd - FinalRisingWindowSec);
+        if (winEnd - winStart < 0.12)
+        {
+            return false;
+        }
+
+        double mid = 0.5 * (winStart + winEnd);
+        var firstHalf = new List<double>();
+        var secondHalf = new List<double>();
+
+        foreach (AcousticFrameSample f in frames)
+        {
+            double t = 0.5 * (f.StartSec + f.EndSec);
+            if (t < winStart || t > winEnd || !f.IsSpeech || f.F0Hz is not > 0)
+            {
+                continue;
+            }
+
+            if (t < mid)
+            {
+                firstHalf.Add(f.F0Hz.Value);
+            }
+            else
+            {
+                secondHalf.Add(f.F0Hz.Value);
+            }
+        }
+
+        if (firstHalf.Count < 3 || secondHalf.Count < 3)
+        {
+            return false;
+        }
+
+        double f0Start = RobustStats.Median(firstHalf);
+        double f0End = RobustStats.Median(secondHalf);
+        return (f0End - f0Start) >= MinRisingF0DeltaHz || (f0Start > 0 && f0End / f0Start >= MinRisingF0Ratio);
+    }
+
+    private static TranscriptSegment? FindBestSegment(
+        Transcript transcript,
+        double startSec,
+        double endSec,
+        string subjectSpeaker)
+    {
+        TranscriptSegment? best = null;
+        double bestOverlap = 0.0;
+        foreach (TranscriptSegment seg in transcript.Segments)
+        {
+            if (seg.Speaker is not null && !string.Equals(seg.Speaker, subjectSpeaker, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            double ov = Math.Min(endSec, seg.EndSec) - Math.Max(startSec, seg.StartSec);
+            if (ov > bestOverlap)
+            {
+                bestOverlap = ov;
+                best = seg;
+            }
+        }
+
+        return best;
+    }
+}

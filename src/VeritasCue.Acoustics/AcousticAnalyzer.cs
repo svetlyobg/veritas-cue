@@ -13,6 +13,7 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
         string rawWavPath,
         Transcript transcript,
         AnalysisSettings settings,
+        DiarizationResult? diarization = null,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -20,13 +21,14 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
         ArgumentNullException.ThrowIfNull(transcript);
         ArgumentNullException.ThrowIfNull(settings);
 
-        return Task.Run(() => AnalyzeCore(rawWavPath, transcript, settings, progress, cancellationToken), cancellationToken);
+        return Task.Run(() => AnalyzeCore(rawWavPath, transcript, settings, diarization, progress, cancellationToken), cancellationToken);
     }
 
     public static AcousticAnalysis AnalyzeSamples(
         float[] samples,
         Transcript transcript,
         AnalysisSettings settings,
+        DiarizationResult? diarization = null,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -57,18 +59,25 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
                 IsSpeech: vad.IsSpeech[i]);
         }
 
+        string? subjectSpeaker = diarization is { Enabled: true } && !string.IsNullOrWhiteSpace(diarization.SubjectSpeaker)
+            ? diarization.SubjectSpeaker
+            : null;
+        IReadOnlyList<TimeRange>? effectiveSubjectRanges = ResolveEffectiveSubjectRanges(diarization, settings.SubjectRanges);
+
         IReadOnlyList<PauseSample> pauses = PauseDetector.ExtractPauses(
             transcript,
             features,
             vad.IsSpeech,
-            settings.SubjectRanges);
+            effectiveSubjectRanges,
+            subjectSpeaker);
 
         IReadOnlyList<SpeechRateSample> rateWindows = SpeechRateAnalyzer.Analyze(
             transcript,
             features,
             vad.IsSpeech,
             totalDurationSec,
-            settings.SubjectRanges);
+            effectiveSubjectRanges,
+            subjectSpeaker);
         progress?.Report(0.85);
 
         BaselineStats baseline = BaselineService.Compute(
@@ -77,10 +86,15 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
             pauses,
             totalDurationSec,
             settings.BaselineSec,
-            settings.SubjectRanges);
+            effectiveSubjectRanges);
 
         var quality = new List<QualityFlag>();
         quality.AddRange(SnrEstimator.ToQualityFlags(snr));
+
+        if (diarization is { Enabled: false } && diarization.Quality.Contains(QualityFlag.DiarizationUnavailable))
+        {
+            quality.Add(QualityFlag.DiarizationUnavailable);
+        }
 
         if (vad.TotalSpeechSec < MinTotalSpeechSec)
         {
@@ -108,7 +122,9 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
             snr,
             transcript,
             settings,
-            totalDurationSec);
+            totalDurationSec,
+            diarization,
+            effectiveSubjectRanges);
 
         if (detected.MultipleSpeakersSuspected)
         {
@@ -129,14 +145,39 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
             Cues: detected.Cues);
     }
 
+    public static IReadOnlyList<TimeRange>? ResolveEffectiveSubjectRanges(
+        DiarizationResult? diarization,
+        IReadOnlyList<TimeRange>? manualSubjectRanges)
+    {
+        if (diarization is not { Enabled: true } || string.IsNullOrWhiteSpace(diarization.SubjectSpeaker))
+        {
+            return manualSubjectRanges;
+        }
+
+        List<TimeRange> subjectTurns = diarization.Turns
+            .Where(t => string.Equals(t.Speaker, diarization.SubjectSpeaker, StringComparison.Ordinal) && t.EndSec > t.StartSec)
+            .Select(t => new TimeRange(t.StartSec, t.EndSec))
+            .ToList();
+
+        if (subjectTurns.Count == 0)
+        {
+            return manualSubjectRanges;
+        }
+
+        return manualSubjectRanges is { Count: > 0 }
+            ? BaselineService.IntersectRanges(subjectTurns, manualSubjectRanges)
+            : subjectTurns;
+    }
+
     private static AcousticAnalysis AnalyzeCore(
         string rawWavPath,
         Transcript transcript,
         AnalysisSettings settings,
+        DiarizationResult? diarization,
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
         float[] samples = WavReader.ReadMono16k(rawWavPath);
-        return AnalyzeSamples(samples, transcript, settings, progress, cancellationToken);
+        return AnalyzeSamples(samples, transcript, settings, diarization, progress, cancellationToken);
     }
 }

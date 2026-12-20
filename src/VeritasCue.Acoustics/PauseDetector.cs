@@ -17,7 +17,8 @@ public static class PauseDetector
         Transcript transcript,
         IReadOnlyList<FrameFeature> frames,
         bool[] isSpeech,
-        IReadOnlyList<TimeRange>? subjectRanges = null)
+        IReadOnlyList<TimeRange>? subjectRanges = null,
+        string? subjectSpeaker = null)
     {
         var pauses = new List<PauseSample>();
         bool hasWords = transcript.Segments.Any(s => s.Words.Count > 0);
@@ -29,6 +30,17 @@ public static class PauseDetector
 
             foreach (TranscriptSegment seg in transcript.Segments)
             {
+                // Skip non-subject or overlapping segments and break turn continuity (SPEC §6.6).
+                if (seg.Overlap ||
+                    (!string.IsNullOrWhiteSpace(subjectSpeaker) &&
+                     seg.Speaker is not null &&
+                     !string.Equals(seg.Speaker, subjectSpeaker, StringComparison.Ordinal)))
+                {
+                    prevWord = null;
+                    prevSegId = null;
+                    continue;
+                }
+
                 foreach (TranscriptWord word in seg.Words)
                 {
                     if (prevWord is not null)
@@ -67,7 +79,8 @@ public static class PauseDetector
         IReadOnlyList<PauseSample> pauses,
         BaselineStats baseline,
         Thresholds thresholds,
-        bool isLowSnr)
+        bool isLowSnr,
+        string? subjectSpeaker = null)
     {
         double cutoffSec = Math.Max(thresholds.MinPauseSec, thresholds.PauseVsBaselineFactor * baseline.PauseP95Sec);
         var cues = new List<Cue>();
@@ -108,7 +121,8 @@ public static class PauseDetector
                 Title: "Unusually long pause",
                 Explanation: $"{p.DurationSec:0.00} s pause detected; baseline 95th percentile is {baseline.PauseP95Sec:0.00} s (threshold {cutoffSec:0.00} s).",
                 Evidence: [new Evidence(p.SegmentId, Quote: null, Metrics: metrics)],
-                RelatedCueIds: []));
+                RelatedCueIds: [],
+                Speaker: subjectSpeaker));
         }
 
         return cues;

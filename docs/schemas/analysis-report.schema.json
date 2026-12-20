@@ -248,6 +248,28 @@
               "default": 4
             }
           }
+        },
+        "enableDiarization": {
+          "type": "boolean",
+          "default": true
+        },
+        "numSpeakers": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "diarizationThreshold": {
+          "type": "number",
+          "default": 0.7
+        },
+        "subjectSpeaker": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -346,6 +368,17 @@
                     "probability"
                   ]
                 }
+              },
+              "speaker": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "overlap": {
+                "type": "boolean",
+                "default": false
               }
             },
             "required": [
@@ -370,6 +403,121 @@
         "segments"
       ]
     },
+    "diarization": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "numSpeakers": {
+          "type": "integer"
+        },
+        "numSpeakersWasGiven": {
+          "type": "boolean"
+        },
+        "subjectSpeaker": {
+          "type": "string"
+        },
+        "speakers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "totalSpeechSec": {
+                "type": "number"
+              },
+              "turnCount": {
+                "type": "integer"
+              },
+              "f0MedianHz": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "totalSpeechSec",
+              "turnCount",
+              "f0MedianHz"
+            ]
+          }
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "speaker": {
+                "type": "string"
+              },
+              "startSec": {
+                "type": "number"
+              },
+              "endSec": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "speaker",
+              "startSec",
+              "endSec"
+            ]
+          }
+        },
+        "overlapSec": {
+          "type": "number"
+        },
+        "quality": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "ok",
+              "lowSnr",
+              "clipping",
+              "noSpeech",
+              "shortBaseline",
+              "noFace",
+              "multipleFaces",
+              "multipleSpeakersSuspected",
+              "lowAsrConfidence",
+              "llmUnavailable",
+              "diarizationUnavailable",
+              "overlappingSpeech",
+              "subjectUncertain"
+            ]
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "enabled",
+        "numSpeakers",
+        "numSpeakersWasGiven",
+        "subjectSpeaker",
+        "speakers",
+        "turns",
+        "overlapSec",
+        "quality"
+      ]
+    },
     "acoustics": {
       "type": "object",
       "properties": {
@@ -392,7 +540,10 @@
               "multipleFaces",
               "multipleSpeakersSuspected",
               "lowAsrConfidence",
-              "llmUnavailable"
+              "llmUnavailable",
+              "diarizationUnavailable",
+              "overlappingSpeech",
+              "subjectUncertain"
             ]
           }
         },
@@ -527,7 +678,8 @@
                   "deflection",
                   "pronounShift",
                   "tenseShift",
-                  "contradiction"
+                  "contradiction",
+                  "responseLatency"
                 ]
               },
               "source": {
@@ -599,6 +751,13 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "speaker": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
               }
             },
             "required": [
@@ -651,7 +810,10 @@
               "multipleFaces",
               "multipleSpeakersSuspected",
               "lowAsrConfidence",
-              "llmUnavailable"
+              "llmUnavailable",
+              "diarizationUnavailable",
+              "overlappingSpeech",
+              "subjectUncertain"
             ]
           }
         },
@@ -765,7 +927,10 @@
               "multipleFaces",
               "multipleSpeakersSuspected",
               "lowAsrConfidence",
-              "llmUnavailable"
+              "llmUnavailable",
+              "diarizationUnavailable",
+              "overlappingSpeech",
+              "subjectUncertain"
             ]
           }
         },
@@ -880,7 +1045,10 @@
           "multipleFaces",
           "multipleSpeakersSuspected",
           "lowAsrConfidence",
-          "llmUnavailable"
+          "llmUnavailable",
+          "diarizationUnavailable",
+          "overlappingSpeech",
+          "subjectUncertain"
         ]
       }
     },
@@ -896,6 +1064,7 @@
     "probe",
     "settings",
     "transcript",
+    "diarization",
     "acoustics",
     "vision",
     "linguistics",

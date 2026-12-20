@@ -28,6 +28,7 @@ public enum CueCategory
     PronounShift,
     TenseShift,
     Contradiction,
+    ResponseLatency,
 }
 
 public enum CueSource
@@ -57,6 +58,9 @@ public enum QualityFlag
     MultipleSpeakersSuspected,
     LowAsrConfidence,
     LlmUnavailable,
+    DiarizationUnavailable,
+    OverlappingSpeech,
+    SubjectUncertain,
 }
 
 public enum LanguageMode
@@ -73,6 +77,7 @@ public enum PipelineStage
     Probe,
     ExtractAudio,
     Transcribe,
+    Diarize,
     Acoustics,
     Vision,
     Linguistics,

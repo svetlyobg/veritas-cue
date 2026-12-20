@@ -15,7 +15,32 @@ public sealed record TranscriptSegment(
     LanguageCode Language,
     float AvgProbability,
     float NoSpeechProbability,
-    IReadOnlyList<TranscriptWord> Words);
+    IReadOnlyList<TranscriptWord> Words,
+    string? Speaker = null,
+    bool Overlap = false);
+
+public sealed record SpeakerTurn(
+    string Speaker,
+    double StartSec,
+    double EndSec);
+
+public sealed record SpeakerInfo(
+    string Id,
+    string? Label,
+    double TotalSpeechSec,
+    int TurnCount,
+    double? F0MedianHz);
+
+public sealed record DiarizationResult(
+    string SchemaVersion,
+    bool Enabled,
+    int NumSpeakers,
+    bool NumSpeakersWasGiven,
+    string SubjectSpeaker,
+    IReadOnlyList<SpeakerInfo> Speakers,
+    IReadOnlyList<SpeakerTurn> Turns,
+    double OverlapSec,
+    IReadOnlyList<QualityFlag> Quality);
 
 public sealed record Transcript(
     string SchemaVersion,

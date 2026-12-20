@@ -174,6 +174,25 @@ public sealed class SerializationTests
             [new Evidence("s0001", "Добър ден", null)],
             []);
 
+        var diarization = new DiarizationResult(
+            SchemaVersion: VeritasJson.SchemaVersion,
+            Enabled: true,
+            NumSpeakers: 2,
+            NumSpeakersWasGiven: false,
+            SubjectSpeaker: "S2",
+            Speakers:
+            [
+                new SpeakerInfo("S1", "Интервюиращ", 20.0, 4, 185.0),
+                new SpeakerInfo("S2", null, 95.0, 6, 140.0),
+            ],
+            Turns:
+            [
+                new SpeakerTurn("S1", 0.0, 5.0),
+                new SpeakerTurn("S2", 5.5, 25.0),
+            ],
+            OverlapSec: 0.0,
+            Quality: [QualityFlag.Ok]);
+
         return new AnalysisReport(
             VeritasJson.SchemaVersion,
             "0.1.0",
@@ -182,6 +201,7 @@ public sealed class SerializationTests
             probe,
             settings,
             transcript,
+            diarization,
             acoustics,
             Vision: null,
             Linguistics: null,

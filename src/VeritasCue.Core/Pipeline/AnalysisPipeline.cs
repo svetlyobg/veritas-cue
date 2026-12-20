@@ -21,6 +21,17 @@ public sealed record TranscriptionPipelineResult(
     Transcript Transcript,
     string TranscriptJsonPath);
 
+public sealed record DiarizationPipelineResult(
+    string JobId,
+    string JobDirectory,
+    MediaSource Source,
+    MediaProbe Probe,
+    ExtractedAudio Audio,
+    Transcript Transcript,
+    string TranscriptJsonPath,
+    DiarizationResult? Diarization,
+    string? SpeakersJsonPath);
+
 public sealed record AcousticsPipelineResult(
     string JobId,
     string JobDirectory,
@@ -29,6 +40,8 @@ public sealed record AcousticsPipelineResult(
     ExtractedAudio Audio,
     Transcript Transcript,
     string TranscriptJsonPath,
+    DiarizationResult? Diarization,
+    string? SpeakersJsonPath,
     AcousticAnalysis Acoustics,
     string AcousticsJsonPath);
 
@@ -39,7 +52,12 @@ public sealed class AnalysisPipeline
     public const string RawWavArtifact = "audio.wav";
     public const string DenoisedWavArtifact = "audio-denoised.wav";
     public const string TranscriptArtifact = "transcript.json";
+    public const string SpeakersArtifact = "speakers.json";
+    public const string AttributedTranscriptArtifact = "transcript.attributed.json";
     public const string AcousticsArtifact = "acoustics.json";
+
+    private const string DefaultSegmentationModel = "diarization/pyannote-segmentation-3-0.onnx";
+    private const string DefaultEmbeddingModel = "diarization/wespeaker_en_voxceleb_resnet34.onnx";
 
     private readonly IMediaAcquirer _mediaAcquirer;
     private readonly IMediaProbe _mediaProbe;
@@ -48,6 +66,7 @@ public sealed class AnalysisPipeline
     private readonly ITranscriber? _transcriber;
     private readonly IToolLocator? _toolLocator;
     private readonly IAcousticAnalyzer? _acousticAnalyzer;
+    private readonly ISpeakerDiarizer? _speakerDiarizer;
 
     public AnalysisPipeline(
         IMediaAcquirer mediaAcquirer,
@@ -56,7 +75,8 @@ public sealed class AnalysisPipeline
         JobStore jobStore,
         ITranscriber? transcriber = null,
         IToolLocator? toolLocator = null,
-        IAcousticAnalyzer? acousticAnalyzer = null)
+        IAcousticAnalyzer? acousticAnalyzer = null,
+        ISpeakerDiarizer? speakerDiarizer = null)
     {
         _mediaAcquirer = mediaAcquirer;
         _mediaProbe = mediaProbe;
@@ -65,6 +85,7 @@ public sealed class AnalysisPipeline
         _transcriber = transcriber;
         _toolLocator = toolLocator;
         _acousticAnalyzer = acousticAnalyzer;
+        _speakerDiarizer = speakerDiarizer;
     }
 
     public Task<MediaPipelineResult> RunMediaStagesAsync(
@@ -85,6 +106,15 @@ public sealed class AnalysisPipeline
         return RunThroughTranscriptionInternalAsync(input, settings, stageCount: 4, progress, cancellationToken);
     }
 
+    public Task<DiarizationPipelineResult> RunThroughDiarizationAsync(
+        string input,
+        AnalysisSettings settings,
+        IProgress<PipelineProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        return RunThroughDiarizationInternalAsync(input, settings, stageCount: 5, progress, cancellationToken);
+    }
+
     public async Task<AcousticsPipelineResult> RunThroughAcousticsAsync(
         string input,
         AnalysisSettings settings,
@@ -96,8 +126,8 @@ public sealed class AnalysisPipeline
             throw new InvalidOperationException("IAcousticAnalyzer is not registered in AnalysisPipeline.");
         }
 
-        const int stageCount = 5;
-        TranscriptionPipelineResult trn = await RunThroughTranscriptionInternalAsync(
+        const int stageCount = 6;
+        DiarizationPipelineResult dia = await RunThroughDiarizationInternalAsync(
             input,
             settings,
             stageCount,
@@ -105,12 +135,11 @@ public sealed class AnalysisPipeline
             cancellationToken).ConfigureAwait(false);
 
         string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
-        long? modelSizeBytes = TryGetWhisperModelSize(settings.WhisperModel);
-        var hashContext = new StageHashContext(WhisperModelSizeBytes: modelSizeBytes);
+        StageHashContext hashContext = BuildHashContext(settings);
         string acousticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, settings, hashContext);
 
         var stages = new Dictionary<PipelineStage, StageRecord>();
-        JobManifest? existing = await _jobStore.LoadManifestAsync(trn.JobId, cancellationToken).ConfigureAwait(false);
+        JobManifest? existing = await _jobStore.LoadManifestAsync(dia.JobId, cancellationToken).ConfigureAwait(false);
         if (existing is not null)
         {
             foreach (StageRecord rec in existing.Stages)
@@ -122,10 +151,10 @@ public sealed class AnalysisPipeline
         try
         {
             AcousticAnalysis? acoustics = null;
-            if (CanResume(stages, PipelineStage.Acoustics, acousticsHash, trn.JobDirectory, AcousticsArtifact))
+            if (CanResume(stages, PipelineStage.Acoustics, acousticsHash, dia.JobDirectory, AcousticsArtifact))
             {
                 acoustics = await _jobStore.ReadArtifactAsync(
-                    trn.JobId,
+                    dia.JobId,
                     AcousticsArtifact,
                     VeritasJson.Context.AcousticAnalysis,
                     cancellationToken).ConfigureAwait(false);
@@ -134,7 +163,7 @@ public sealed class AnalysisPipeline
             if (acoustics is null)
             {
                 await MarkStageAsync(
-                    trn.JobId,
+                    dia.JobId,
                     input,
                     overallSettingsHash,
                     stages,
@@ -145,24 +174,25 @@ public sealed class AnalysisPipeline
                     null,
                     cancellationToken).ConfigureAwait(false);
 
-                var stageProgress = CreateStageProgress(progress, PipelineStage.Acoustics, 4, stageCount, "Analyzing acoustic cues...");
+                var stageProgress = CreateStageProgress(progress, PipelineStage.Acoustics, 5, stageCount, "Analyzing acoustic cues...");
                 // Always analyze raw WAV (never denoised) per SPEC §6.6
                 acoustics = await _acousticAnalyzer.AnalyzeAsync(
-                    trn.Audio.RawWavPath,
-                    trn.Transcript,
+                    dia.Audio.RawWavPath,
+                    dia.Transcript,
                     settings,
+                    dia.Diarization,
                     stageProgress,
                     cancellationToken).ConfigureAwait(false);
 
                 await _jobStore.WriteArtifactAsync(
-                    trn.JobId,
+                    dia.JobId,
                     AcousticsArtifact,
                     acoustics,
                     VeritasJson.Context.AcousticAnalysis,
                     cancellationToken).ConfigureAwait(false);
 
                 await MarkStageAsync(
-                    trn.JobId,
+                    dia.JobId,
                     input,
                     overallSettingsHash,
                     stages,
@@ -175,11 +205,74 @@ public sealed class AnalysisPipeline
             }
             else
             {
-                progress?.Report(new PipelineProgress(PipelineStage.Acoustics, 4, stageCount, 1.0, "Resumed acoustic analysis."));
+                progress?.Report(new PipelineProgress(PipelineStage.Acoustics, 5, stageCount, 1.0, "Resumed acoustic analysis."));
             }
 
-            string acousticsPath = Path.Combine(trn.JobDirectory, AcousticsArtifact);
+            string acousticsPath = Path.Combine(dia.JobDirectory, AcousticsArtifact);
             return new AcousticsPipelineResult(
+                dia.JobId,
+                dia.JobDirectory,
+                dia.Source,
+                dia.Probe,
+                dia.Audio,
+                dia.Transcript,
+                dia.TranscriptJsonPath,
+                dia.Diarization,
+                dia.SpeakersJsonPath,
+                acoustics,
+                acousticsPath);
+        }
+        catch (OperationCanceledException)
+        {
+            await HandleCancellationAsync(dia.JobId, input, overallSettingsHash, stages).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<DiarizationPipelineResult> RunThroughDiarizationInternalAsync(
+        string input,
+        AnalysisSettings settings,
+        int stageCount,
+        IProgress<PipelineProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        TranscriptionPipelineResult trn = await RunThroughTranscriptionInternalAsync(
+            input,
+            settings,
+            stageCount,
+            progress,
+            cancellationToken).ConfigureAwait(false);
+
+        string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
+        StageHashContext hashContext = BuildHashContext(settings);
+        string diarizeHash = JobStore.ComputeStageSettingsHash(PipelineStage.Diarize, settings, hashContext);
+
+        var stages = new Dictionary<PipelineStage, StageRecord>();
+        JobManifest? existing = await _jobStore.LoadManifestAsync(trn.JobId, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            foreach (StageRecord rec in existing.Stages)
+            {
+                stages[rec.Stage] = rec;
+            }
+        }
+
+        if (!settings.EnableDiarization || _speakerDiarizer is null)
+        {
+            await MarkStageAsync(
+                trn.JobId,
+                input,
+                overallSettingsHash,
+                stages,
+                PipelineStage.Diarize,
+                StageStatus.Skipped,
+                null,
+                diarizeHash,
+                null,
+                cancellationToken).ConfigureAwait(false);
+
+            progress?.Report(new PipelineProgress(PipelineStage.Diarize, 4, stageCount, 1.0, "Speaker diarization skipped."));
+            return new DiarizationPipelineResult(
                 trn.JobId,
                 trn.JobDirectory,
                 trn.Source,
@@ -187,8 +280,103 @@ public sealed class AnalysisPipeline
                 trn.Audio,
                 trn.Transcript,
                 trn.TranscriptJsonPath,
-                acoustics,
-                acousticsPath);
+                Diarization: null,
+                SpeakersJsonPath: null);
+        }
+
+        try
+        {
+            DiarizationResult? diarization = null;
+            Transcript? attributed = null;
+
+            bool canResumeDiarize =
+                CanResume(stages, PipelineStage.Diarize, diarizeHash, trn.JobDirectory, SpeakersArtifact) &&
+                File.Exists(Path.Combine(trn.JobDirectory, AttributedTranscriptArtifact));
+
+            if (canResumeDiarize)
+            {
+                diarization = await _jobStore.ReadArtifactAsync(
+                    trn.JobId,
+                    SpeakersArtifact,
+                    VeritasJson.Context.DiarizationResult,
+                    cancellationToken).ConfigureAwait(false);
+                attributed = await _jobStore.ReadArtifactAsync(
+                    trn.JobId,
+                    AttributedTranscriptArtifact,
+                    VeritasJson.Context.Transcript,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (diarization is null || attributed is null)
+            {
+                await MarkStageAsync(
+                    trn.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Diarize,
+                    StageStatus.Running,
+                    SpeakersArtifact,
+                    diarizeHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+
+                var stageProgress = CreateStageProgress(progress, PipelineStage.Diarize, 4, stageCount, "Diarizing speakers...");
+                DiarizationOutcome outcome = await _speakerDiarizer.DiarizeAsync(
+                    trn.Audio.RawWavPath,
+                    trn.Transcript,
+                    settings,
+                    stageProgress,
+                    cancellationToken).ConfigureAwait(false);
+
+                diarization = outcome.Diarization;
+                attributed = outcome.AttributedTranscript;
+
+                await _jobStore.WriteArtifactAsync(
+                    trn.JobId,
+                    SpeakersArtifact,
+                    diarization,
+                    VeritasJson.Context.DiarizationResult,
+                    cancellationToken).ConfigureAwait(false);
+
+                await _jobStore.WriteArtifactAsync(
+                    trn.JobId,
+                    AttributedTranscriptArtifact,
+                    attributed,
+                    VeritasJson.Context.Transcript,
+                    cancellationToken).ConfigureAwait(false);
+
+                await MarkStageAsync(
+                    trn.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Diarize,
+                    StageStatus.Completed,
+                    SpeakersArtifact,
+                    diarizeHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // Apply SubjectSpeaker override without invalidating Stage 3b (SPEC §1.3).
+                diarization = ApplySubjectOverride(diarization, settings.SubjectSpeaker);
+                progress?.Report(new PipelineProgress(PipelineStage.Diarize, 4, stageCount, 1.0, "Resumed speaker diarization."));
+            }
+
+            string speakersPath = Path.Combine(trn.JobDirectory, SpeakersArtifact);
+            string attributedPath = Path.Combine(trn.JobDirectory, AttributedTranscriptArtifact);
+            return new DiarizationPipelineResult(
+                trn.JobId,
+                trn.JobDirectory,
+                trn.Source,
+                trn.Probe,
+                trn.Audio,
+                attributed,
+                attributedPath,
+                diarization,
+                speakersPath);
         }
         catch (OperationCanceledException)
         {
@@ -440,6 +628,57 @@ public sealed class AnalysisPipeline
             await HandleCancellationAsync(jobId, input, overallSettingsHash, stages).ConfigureAwait(false);
             throw;
         }
+    }
+
+    private StageHashContext BuildHashContext(AnalysisSettings settings)
+    {
+        long? whisperSize = TryGetWhisperModelSize(settings.WhisperModel);
+        long? segSize = TryGetModelSize(DefaultSegmentationModel);
+        long? embSize = TryGetModelSize(DefaultEmbeddingModel);
+        return new StageHashContext(
+            WhisperModelSizeBytes: whisperSize,
+            SegmentationModelName: Path.GetFileName(DefaultSegmentationModel),
+            SegmentationModelSizeBytes: segSize,
+            EmbeddingModelName: Path.GetFileName(DefaultEmbeddingModel),
+            EmbeddingModelSizeBytes: embSize);
+    }
+
+    private long? TryGetModelSize(string relativeModelPath)
+    {
+        string? path = _toolLocator?.TryFindModel(relativeModelPath);
+        return path is not null && File.Exists(path) ? new FileInfo(path).Length : null;
+    }
+
+    private static DiarizationResult ApplySubjectOverride(DiarizationResult diarization, string? subjectSpeakerOverride)
+    {
+        if (!diarization.Enabled || diarization.Speakers.Count == 0)
+        {
+            return diarization;
+        }
+
+        if (!string.IsNullOrWhiteSpace(subjectSpeakerOverride))
+        {
+            SpeakerInfo? matched = diarization.Speakers.FirstOrDefault(
+                s => string.Equals(s.Id, subjectSpeakerOverride.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (matched is not null && !string.Equals(diarization.SubjectSpeaker, matched.Id, StringComparison.Ordinal))
+            {
+                return diarization with { SubjectSpeaker = matched.Id };
+            }
+        }
+        else
+        {
+            // Restore default subject (most speech seconds) if a previous run had an override
+            SpeakerInfo top = diarization.Speakers
+                .OrderByDescending(s => s.TotalSpeechSec)
+                .ThenBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
+                .First();
+            if (!string.Equals(diarization.SubjectSpeaker, top.Id, StringComparison.Ordinal))
+            {
+                return diarization with { SubjectSpeaker = top.Id };
+            }
+        }
+
+        return diarization;
     }
 
     private long? TryGetWhisperModelSize(string whisperModel)

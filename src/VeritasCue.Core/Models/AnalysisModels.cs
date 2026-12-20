@@ -66,7 +66,8 @@ public sealed record Cue(
     string Title,
     string Explanation,
     IReadOnlyList<Evidence> Evidence,
-    IReadOnlyList<string> RelatedCueIds);
+    IReadOnlyList<string> RelatedCueIds,
+    string? Speaker = null);
 
 public sealed record Claim(
     string Id,
@@ -99,6 +100,7 @@ public sealed record AnalysisReport(
     MediaProbe Probe,
     AnalysisSettings Settings,
     Transcript Transcript,
+    DiarizationResult? Diarization,
     AcousticAnalysis Acoustics,
     VisionAnalysis? Vision,
     LinguisticAnalysis? Linguistics,

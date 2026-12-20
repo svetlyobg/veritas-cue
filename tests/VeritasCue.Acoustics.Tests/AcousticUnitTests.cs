@@ -255,6 +255,150 @@ public sealed class AcousticUnitTests
         }
     }
 
+    [Fact]
+    public void ResponseLatencyDetector_QuestionVsStatement_OnlyFlagsQuestionAndIgnoresInterruptions()
+    {
+        IReadOnlyList<SpeakerTurn> turns =
+        [
+            new SpeakerTurn("S1", 0.0, 3.0),
+            new SpeakerTurn("S2", 4.6, 8.0),   // +1.6 s after question '?' -> CUE
+            new SpeakerTurn("S1", 8.5, 11.0),
+            new SpeakerTurn("S2", 12.8, 16.0), // +1.8 s after statement '.' -> NO CUE
+            new SpeakerTurn("S1", 16.5, 19.0),
+            new SpeakerTurn("S2", 18.7, 22.0), // -0.3 s interruption -> NO CUE
+        ];
+
+        var transcript = new Transcript(
+            VeritasJson.SchemaVersion,
+            LanguageCode.Bg,
+            new Dictionary<LanguageCode, double> { [LanguageCode.Bg] = 1.0 },
+            CodeSwitchingDetected: false,
+            ModelName: "test",
+            Segments:
+            [
+                new TranscriptSegment("s0001", 0.0, 3.0, "Къде бяхте вчера?", LanguageCode.Bg, 0.95f, 0.01f, [], Speaker: "S1"),
+                new TranscriptSegment("s0002", 4.6, 8.0, "В офиса.", LanguageCode.Bg, 0.95f, 0.01f, [], Speaker: "S2"),
+                new TranscriptSegment("s0003", 8.5, 11.0, "Разбирам, продължете.", LanguageCode.Bg, 0.95f, 0.01f, [], Speaker: "S1"),
+                new TranscriptSegment("s0004", 12.8, 16.0, "След това се прибрах.", LanguageCode.Bg, 0.95f, 0.01f, [], Speaker: "S2"),
+                new TranscriptSegment("s0005", 16.5, 19.0, "Сигурен ли сте?", LanguageCode.Bg, 0.95f, 0.01f, [], Speaker: "S1"),
+                new TranscriptSegment("s0006", 18.7, 22.0, "Да, напълно.", LanguageCode.Bg, 0.95f, 0.01f, [], Speaker: "S2"),
+            ]);
+
+        var baseline = new BaselineStats(
+            WindowStartSec: 0, WindowEndSec: 30, SpeechSec: 15, IsFallback: false,
+            F0MedianHz: 140, F0MadHz: 10, RmsMedianDb: -20, RmsMadDb: 2,
+            SyllablesPerSecMedian: 4.0, SyllablesPerSecMad: 0.5, PauseP95Sec: 0.5,
+            BlinksPerMinute: null, HeadMotionStdDeg: null);
+
+        IReadOnlyList<Cue> cues = ResponseLatencyDetector.Detect(
+            turns,
+            subjectSpeaker: "S2",
+            transcript,
+            frames: [],
+            baseline,
+            new Thresholds(),
+            isLowSnr: false);
+
+        cues.Should().HaveCount(1);
+        cues[0].Category.Should().Be(CueCategory.ResponseLatency);
+        cues[0].Speaker.Should().Be("S2");
+        cues[0].StartSec.Should().BeApproximately(3.0, 1e-3);
+        cues[0].EndSec.Should().BeApproximately(4.6, 1e-3);
+        // Only 2 non-negative baseline latencies (< 3) -> confidence halved (< 0.5)
+        cues[0].Confidence.Should().BeLessThan(0.5);
+    }
+
+    [Fact]
+    public void ResponseLatencyDetector_RisingFinalF0_FlagsQuestionWithoutPunctuation()
+    {
+        IReadOnlyList<SpeakerTurn> turns =
+        [
+            new SpeakerTurn("S1", 0.0, 2.0),
+            new SpeakerTurn("S2", 3.5, 6.0), // +1.5 s latency
+        ];
+
+        // No '?' in transcript, but rising F0 from 150 Hz to 210 Hz in final 300 ms [1.7..2.0]
+        var frames = new List<AcousticFrameSample>();
+        for (int i = 0; i < 200; i++)
+        {
+            double t = i * 0.01;
+            double f0 = t < 1.85 ? 150.0 : 210.0;
+            frames.Add(new AcousticFrameSample(t, t + 0.025, -20.0, f0, IsSpeech: true));
+        }
+
+        var transcript = new Transcript(
+            VeritasJson.SchemaVersion,
+            LanguageCode.En,
+            new Dictionary<LanguageCode, double> { [LanguageCode.En] = 1.0 },
+            CodeSwitchingDetected: false,
+            ModelName: "test",
+            Segments:
+            [
+                new TranscriptSegment("s0001", 0.0, 2.0, "You were there", LanguageCode.En, 0.90f, 0.01f, [], Speaker: "S1"),
+                new TranscriptSegment("s0002", 3.5, 6.0, "Yes I was", LanguageCode.En, 0.90f, 0.01f, [], Speaker: "S2"),
+            ]);
+
+        var baseline = new BaselineStats(
+            WindowStartSec: 0, WindowEndSec: 10, SpeechSec: 5, IsFallback: true,
+            F0MedianHz: 140, F0MadHz: 10, RmsMedianDb: -20, RmsMadDb: 2,
+            SyllablesPerSecMedian: 4.0, SyllablesPerSecMad: 0.5, PauseP95Sec: 0.5,
+            BlinksPerMinute: null, HeadMotionStdDeg: null);
+
+        IReadOnlyList<Cue> cues = ResponseLatencyDetector.Detect(
+            turns, "S2", transcript, frames, baseline, new Thresholds(), isLowSnr: false);
+
+        cues.Should().HaveCount(1);
+        cues[0].Category.Should().Be(CueCategory.ResponseLatency);
+        cues[0].Evidence[0].Metrics!["questionByRisingF0"].Should().Be(1.0);
+    }
+
+    [Fact]
+    public void AcousticAnalyzer_WithDiarization_CuesFallOnlyInsideSubjectTurns()
+    {
+        // 60 s clip:
+        // S2 (subject): [0..40s] at 150 Hz steady, [50..60s] at 150 Hz steady (no deviation)
+        // S1 (interviewer): [40..50s] at 320 Hz (huge pitch difference from S2!)
+        int totalSamples = 60 * SampleRate;
+        var samples = new float[totalSamples];
+        for (int i = 0; i < totalSamples; i++)
+        {
+            double t = i / (double)SampleRate;
+            double freq = (t >= 40.0 && t < 50.0) ? 320.0 : 150.0;
+            samples[i] = (float)(0.35 * Math.Sin(2.0 * Math.PI * freq * t));
+        }
+
+        var diarization = new DiarizationResult(
+            SchemaVersion: VeritasJson.SchemaVersion,
+            Enabled: true,
+            NumSpeakers: 2,
+            NumSpeakersWasGiven: false,
+            SubjectSpeaker: "S2",
+            Speakers:
+            [
+                new SpeakerInfo("S2", null, 50.0, 2, 150.0),
+                new SpeakerInfo("S1", null, 10.0, 1, 320.0),
+            ],
+            Turns:
+            [
+                new SpeakerTurn("S2", 0.0, 40.0),
+                new SpeakerTurn("S1", 40.0, 50.0),
+                new SpeakerTurn("S2", 50.0, 60.0),
+            ],
+            OverlapSec: 0.0,
+            Quality: [QualityFlag.Ok]);
+
+        AcousticAnalysis analysis = AcousticAnalyzer.AnalyzeSamples(
+            samples,
+            CreateEmptyTranscript(),
+            CreateDefaultSettings(),
+            diarization);
+
+        // S1's 320 Hz turn [40..50s] must NEVER trigger pitch cues for S2
+        analysis.Cues.Should().NotContain(c => c.StartSec >= 40.0 && c.EndSec <= 50.0);
+        // When diarization is enabled, fallback MultipleSpeakersSuspected heuristic must NOT fire
+        analysis.Quality.Should().NotContain(QualityFlag.MultipleSpeakersSuspected);
+    }
+
     private static float[] GenerateSine(double frequencyHz, double durationSec, float amplitude)
     {
         int n = (int)(durationSec * SampleRate);

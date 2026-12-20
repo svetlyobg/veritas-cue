@@ -11,7 +11,7 @@ This file records technical decisions and spike verification results referenced 
 - **D5 — DSP:** Pure managed C# in `VeritasCue.Acoustics` (no custom native C++ DLL in MVP).
 - **D6 — Video player:** `LibVLCSharp.WPF` + `VideoLAN.LibVLC.Windows`.
 - **D7 / D8 — LLM:** Local Ollama default via `POST http://localhost:11434/api/chat` with JSON-schema `format`; OpenAI-compatible and Anthropic providers supported.
-- **D9 — Diarization:** Out of MVP scope; single-subject assumption + user-selectable `SubjectRanges`.
+- **D9 — Diarization:** In scope (M3.5). Local speaker diarization via `org.k2fsa.sherpa.onnx` 2.0.4 (`OfflineSpeakerDiarization`: `pyannote-segmentation-3-0.onnx` + `wespeaker_en_voxceleb_resnet34.onnx` + fast clustering, default threshold `0.7`). Baseline and cues are computed for the subject speaker only; manual `SubjectRanges` remain as override/fallback.
 - **D10 — Persistence:** Per-job folder under `%LOCALAPPDATA%\VeritasCue\jobs\{jobId}\` with atomic JSON stage artifacts.
 
 ## Spike Results
@@ -40,8 +40,31 @@ This file records technical decisions and spike verification results referenced 
     - 10-word audio spot-check across 0–120 s: `10/10` within `±0.3 s` (`8/10` exact inside `[startSec..endSec]`, `2/10` rapid words within `±0.3 s`).
     - CPU real-time factor: `0.771x` transcription-only (`92.49 s` / `119.99 s`); `0.792x` end-to-end `vcue analyze` (`95.09 s`).
 
+### M3.5 Spike — `org.k2fsa.sherpa.onnx` 2.0.4 Diarization Models & Clustering Threshold (2026-12-20)
+- Verified `org.k2fsa.sherpa.onnx` `2.0.4` (`net10.0` managed assembly + `org.k2fsa.sherpa.onnx.runtime.win-x64` native runtime): `sherpa-onnx-c-api.dll` and `onnxruntime.dll` are copied directly to the `win-x64` output directory.
+- Verified `OfflineSpeakerDiarization.ProcessWithCallback` fires per-chunk progress callbacks (`0` return continues processing).
+- Tested `pyannote-segmentation-3-0.onnx` (`WindowShiftRatio=0.1`, `MinDurationOn=0.3`, `MinDurationOff=0.5`, `NumThreads=6`, `NumClusters=-1` auto) on all 4 real clips in `samples/`, comparing `wespeaker_en_voxceleb_resnet34.onnx` vs `nemo_en_titanet_small.onnx` across thresholds `{0.4, 0.5, 0.6, 0.7}`:
+
+| Model | Clip | Truth | t=0.4 | t=0.5 | t=0.6 | t=0.7 | RTF (CPU) |
+|-------|------|-------|-------|-------|-------|-------|-----------|
+| `wespeaker_en_voxceleb_resnet34` | `bg.mp4` (120 s) | 1 | 1 | 1 | 1 | **1** | 0.052–0.065x |
+| `wespeaker_en_voxceleb_resnet34` | `en.webm` (120 s) | 1 | 1 | 1 | 1 | **1** | 0.053–0.062x |
+| `wespeaker_en_voxceleb_resnet34` | `bg-multiple.mp4` (300 s) | 3 | 18 | 9 | 7 | **3** | 0.048–0.057x |
+| `wespeaker_en_voxceleb_resnet34` | `en-multiple.mp4` (300 s) | 9 | 5 | 2 | 2 | 2 | 0.056–0.068x |
+| `nemo_en_titanet_small` | `bg.mp4` (120 s) | 1 | 2 | 1 | 1 | 1 | 0.043–0.044x |
+| `nemo_en_titanet_small` | `en.webm` (120 s) | 1 | 1 | 1 | 1 | 1 | 0.042–0.043x |
+| `nemo_en_titanet_small` | `bg-multiple.mp4` (300 s) | 3 | 21 | 12 | 9 | 4 | 0.038–0.040x |
+| `nemo_en_titanet_small` | `en-multiple.mp4` (300 s) | 9 | 4 | 2 | 2 | 2 | 0.045–0.046x |
+
+- **Findings:**
+  - `wespeaker_en_voxceleb_resnet34` never over-split single-speaker clips (`1/1` at all thresholds) and at **`Threshold = 0.7`** matched `bg-multiple.mp4` (`3/3` speakers, 59 turns: `149.9 s`, `130.0 s`, `40.8 s`) identically to fixed `--speakers 3`. `nemo_en_titanet_small` consistently over-split Bulgarian (`4` at `t=0.7`, `12` at `t=0.5`, and `2` on single-speaker `bg.mp4` at `t=0.4`).
+  - On `en-multiple.mp4` (9 people in English), pyannote segmentation produced only 3 continuous speech segments (`1.03–27.52`, `28.90–50.44`, `53.20–300.05`) due to continuous/overlapping panel audio, yielding 2 clusters for `t >= 0.5`; passing `--speakers N` or cleaner turn-taking interviews is recommended for crowded panels.
+  - Note: No two-person interview clip was present in `samples/` during the spike; once added, it can be verified directly with `vcue analyze`.
+- **Chosen defaults:** `pyannote-segmentation-3-0.onnx` + `wespeaker_en_voxceleb_resnet34.onnx`, `DiarizationThreshold = 0.7`, `MinDurationOnSec = 0.3`, `MinDurationOffSec = 0.5`, `WindowShiftRatio = 0.1`.
+
 ## Pending Spikes
 
 - [x] **M2 Spike:** Verified `yt-dlp --js-runtimes deno:<path>` syntax and error behavior.
 - [x] **M3 Spike:** Verified `Whisper.net 1.9.6` token fields, `{bg, en}` language detection, and `U+FFFD` fallback guard.
+- [x] **M3.5 Spike:** Verified `org.k2fsa.sherpa.onnx` 2.0.4 native runtime, compared `wespeaker_en_voxceleb_resnet34` vs `nemo_en_titanet_small` across thresholds `{0.4..0.7}`, and selected `wespeaker_en_voxceleb_resnet34` + `Threshold = 0.7`.
 - [ ] **M6 Spike:** Evaluate local Ollama models (`gemma3:12b`, `qwen3:14b`, `qwen2.5:14b`) on the 20-window bg/en eval set and choose the default model.

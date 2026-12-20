@@ -26,10 +26,22 @@ public static class AcousticCueDetector
         SnrEstimate snr,
         Transcript transcript,
         AnalysisSettings settings,
-        double totalDurationSec)
+        double totalDurationSec,
+        DiarizationResult? diarization = null,
+        IReadOnlyList<TimeRange>? effectiveSubjectRanges = null)
     {
+        bool diarizationActive = diarization is { Enabled: true } && !string.IsNullOrWhiteSpace(diarization.SubjectSpeaker);
+        string? subjectSpeaker = diarizationActive ? diarization!.SubjectSpeaker : null;
+        IReadOnlyList<TimeRange>? ranges = effectiveSubjectRanges ?? settings.SubjectRanges;
+
+        IReadOnlyList<TimeRange> overlapRanges = transcript.Segments
+            .Where(s => s.Overlap && s.EndSec > s.StartSec)
+            .Select(s => new TimeRange(s.StartSec, s.EndSec))
+            .ToList();
+
         IReadOnlyList<AcousticFrameSummary> windows = BuildOneSecondWindows(frames, rateWindows, totalDurationSec);
-        bool multiSpeakers = DetectMultipleSpeakers(frames, totalDurationSec, settings.SubjectRanges);
+        // F0 multi-speaker heuristic is kept only as fallback when diarization is disabled/unavailable (SPEC §6.6).
+        bool multiSpeakers = !diarizationActive && DetectMultipleSpeakers(frames, totalDurationSec, ranges);
 
         var rawCues = new List<Cue>();
         Thresholds t = settings.Thresholds;
@@ -46,7 +58,7 @@ public static class AcousticCueDetector
                 }
 
                 double mid = 0.5 * (w.StartSec + w.EndSec);
-                if (!BaselineService.IsInRanges(mid, settings.SubjectRanges))
+                if (!BaselineService.IsInRanges(mid, ranges) || IsInOverlap(mid, overlapRanges))
                 {
                     continue;
                 }
@@ -65,6 +77,7 @@ public static class AcousticCueDetector
                 t.PitchRobustZ,
                 snr.IsLowSnr,
                 transcript,
+                subjectSpeaker,
                 (z, obs, bMed) => z > 0
                     ? ("Elevated vocal pitch", $"Median F0 rose to {obs:0.0} Hz vs baseline {bMed:0.0} Hz (robust z = {z:+0.0;-0.0}).")
                     : ("Lowered vocal pitch", $"Median F0 dropped to {obs:0.0} Hz vs baseline {bMed:0.0} Hz (robust z = {z:+0.0;-0.0}).")));
@@ -82,7 +95,7 @@ public static class AcousticCueDetector
                 }
 
                 double mid = 0.5 * (w.StartSec + w.EndSec);
-                if (!BaselineService.IsInRanges(mid, settings.SubjectRanges))
+                if (!BaselineService.IsInRanges(mid, ranges) || IsInOverlap(mid, overlapRanges))
                 {
                     continue;
                 }
@@ -107,6 +120,7 @@ public static class AcousticCueDetector
                 t.EnergyRobustZ,
                 isLowSnr: false,
                 transcript,
+                subjectSpeaker,
                 (z, obs, bMed) => z > 0
                     ? ("Elevated vocal energy", $"Vocal intensity rose to {obs:0.0} dBFS vs baseline {bMed:0.0} dBFS (robust z = {z:+0.0;-0.0}).")
                     : ("Reduced vocal energy", $"Vocal intensity dropped to {obs:0.0} dBFS vs baseline {bMed:0.0} dBFS (robust z = {z:+0.0;-0.0}).")));
@@ -118,6 +132,12 @@ public static class AcousticCueDetector
             var rateHits = new List<(double Start, double End, double Observed, double Z)>();
             foreach (SpeechRateSample r in rateWindows)
             {
+                double mid = 0.5 * (r.StartSec + r.EndSec);
+                if (IsInOverlap(mid, overlapRanges))
+                {
+                    continue;
+                }
+
                 double z = RobustStats.RobustZ(
                     r.SyllablesPerSec,
                     baseline.SyllablesPerSecMedian,
@@ -137,13 +157,27 @@ public static class AcousticCueDetector
                 t.RateRobustZ,
                 snr.IsLowSnr,
                 transcript,
+                subjectSpeaker,
                 (z, obs, bMed) => z > 0
                     ? ("Accelerated speech rate", $"Speech rate rose to {obs:0.00} syl/s vs baseline {bMed:0.00} syl/s (robust z = {z:+0.0;-0.0}).")
                     : ("Slowed speech rate", $"Speech rate slowed to {obs:0.00} syl/s vs baseline {bMed:0.00} syl/s (robust z = {z:+0.0;-0.0}).")));
         }
 
         // 4. Pause cues
-        rawCues.AddRange(PauseDetector.DetectPauseCues(pauses, baseline, t, snr.IsLowSnr));
+        rawCues.AddRange(PauseDetector.DetectPauseCues(pauses, baseline, t, snr.IsLowSnr, subjectSpeaker));
+
+        // 5. ResponseLatency cues (only when diarization is active with multiple speakers)
+        if (diarizationActive && diarization!.Turns.Count >= 2)
+        {
+            rawCues.AddRange(ResponseLatencyDetector.Detect(
+                diarization.Turns,
+                subjectSpeaker!,
+                transcript,
+                frames,
+                baseline,
+                t,
+                snr.IsLowSnr));
+        }
 
         // Sort by StartSec and assign sequential IDs
         List<Cue> ordered = rawCues
@@ -321,6 +355,7 @@ public static class AcousticCueDetector
         double threshold,
         bool isLowSnr,
         Transcript transcript,
+        string? subjectSpeaker,
         Func<double, double, double, (string Title, string Explanation)> describe)
     {
         if (hits.Count == 0)
@@ -367,7 +402,8 @@ public static class AcousticCueDetector
                 Title: title,
                 Explanation: explanation,
                 Evidence: [new Evidence(segId, Quote: null, Metrics: metrics)],
-                RelatedCueIds: []));
+                RelatedCueIds: [],
+                Speaker: subjectSpeaker));
         }
 
         for (int i = 1; i < hits.Count; i++)
@@ -395,6 +431,24 @@ public static class AcousticCueDetector
 
         Flush();
         return cues;
+    }
+
+    private static bool IsInOverlap(double timeSec, IReadOnlyList<TimeRange> overlapRanges)
+    {
+        if (overlapRanges.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (TimeRange r in overlapRanges)
+        {
+            if (timeSec >= r.StartSec && timeSec <= r.EndSec)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool HasSpeechInWindow(IReadOnlyList<AcousticFrameSample> frames, double startSec, double endSec)

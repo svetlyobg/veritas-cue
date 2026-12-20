@@ -11,6 +11,7 @@ namespace VeritasCue.Core.Serialization;
 [JsonSerializable(typeof(MediaSource))]
 [JsonSerializable(typeof(MediaProbe))]
 [JsonSerializable(typeof(Transcript))]
+[JsonSerializable(typeof(DiarizationResult))]
 [JsonSerializable(typeof(AcousticAnalysis))]
 [JsonSerializable(typeof(VisionAnalysis))]
 [JsonSerializable(typeof(LinguisticAnalysis))]

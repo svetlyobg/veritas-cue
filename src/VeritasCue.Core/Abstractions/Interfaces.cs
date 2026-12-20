@@ -39,12 +39,27 @@ public interface ITranscriber
         CancellationToken cancellationToken = default);
 }
 
+public sealed record DiarizationOutcome(
+    DiarizationResult Diarization,
+    Transcript AttributedTranscript);
+
+public interface ISpeakerDiarizer
+{
+    Task<DiarizationOutcome> DiarizeAsync(
+        string rawWavPath,
+        Transcript transcript,
+        AnalysisSettings settings,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default);
+}
+
 public interface IAcousticAnalyzer
 {
     Task<AcousticAnalysis> AnalyzeAsync(
         string rawWavPath,
         Transcript transcript,
         AnalysisSettings settings,
+        DiarizationResult? diarization = null,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default);
 }

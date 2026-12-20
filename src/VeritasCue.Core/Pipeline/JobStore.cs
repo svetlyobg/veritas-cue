@@ -12,7 +12,11 @@ public sealed record StageHashContext(
     int AudioStreamIndex = 0,
     long? WhisperModelSizeBytes = null,
     string? TranscriptHash = null,
-    string? PromptFilesHash = null);
+    string? PromptFilesHash = null,
+    string? SegmentationModelName = null,
+    long? SegmentationModelSizeBytes = null,
+    string? EmbeddingModelName = null,
+    long? EmbeddingModelSizeBytes = null);
 
 public sealed class JobStore
 {
@@ -101,10 +105,23 @@ public sealed class JobStore
                     $"model={Path.GetFileName(settings.WhisperModel)}",
                     $"size={ctx.WhisperModelSizeBytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}")),
 
+            PipelineStage.Diarize =>
+                ComputeSha256Hex(string.Join('|',
+                    "diarize",
+                    ComputeStageSettingsHash(PipelineStage.Transcribe, settings, ctx),
+                    $"enabled={settings.EnableDiarization}",
+                    $"numSpeakers={settings.NumSpeakers?.ToString(CultureInfo.InvariantCulture) ?? "auto"}",
+                    $"threshold={settings.DiarizationThreshold.ToString("R", CultureInfo.InvariantCulture)}",
+                    $"segModel={ctx.SegmentationModelName ?? "pyannote-segmentation-3-0.onnx"}",
+                    $"segSize={ctx.SegmentationModelSizeBytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}",
+                    $"embModel={ctx.EmbeddingModelName ?? "wespeaker_en_voxceleb_resnet34.onnx"}",
+                    $"embSize={ctx.EmbeddingModelSizeBytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}")),
+
             PipelineStage.Acoustics =>
                 ComputeSha256Hex(string.Join('|',
                     "acoustics",
-                    ComputeStageSettingsHash(PipelineStage.Transcribe, settings, ctx),
+                    ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx),
+                    $"subject={settings.SubjectSpeaker ?? "auto"}",
                     $"baseline={settings.BaselineSec.ToString("R", CultureInfo.InvariantCulture)}",
                     $"ranges={FormatRanges(settings.SubjectRanges)}",
                     $"pitchZ={settings.Thresholds.PitchRobustZ.ToString("R", CultureInfo.InvariantCulture)}",
@@ -117,6 +134,8 @@ public sealed class JobStore
                 ComputeSha256Hex(string.Join('|',
                     "vision",
                     $"enabled={settings.EnableVision}",
+                    ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx),
+                    $"subject={settings.SubjectSpeaker ?? "auto"}",
                     $"baseline={settings.BaselineSec.ToString("R", CultureInfo.InvariantCulture)}",
                     $"ranges={FormatRanges(settings.SubjectRanges)}",
                     $"blinkZ={settings.Thresholds.BlinkRateRobustZ.ToString("R", CultureInfo.InvariantCulture)}",
@@ -126,7 +145,8 @@ public sealed class JobStore
             PipelineStage.Linguistics =>
                 ComputeSha256Hex(string.Join('|',
                     "linguistics",
-                    $"transcript={ctx.TranscriptHash ?? ComputeStageSettingsHash(PipelineStage.Transcribe, settings, ctx)}",
+                    $"transcript={ctx.TranscriptHash ?? ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx)}",
+                    $"subject={settings.SubjectSpeaker ?? "auto"}",
                     $"enabled={settings.EnableLlm}",
                     $"llm={FormatLlm(settings.Llm)}",
                     $"minConf={settings.Thresholds.LlmMinConfidence.ToString("R", CultureInfo.InvariantCulture)}",
@@ -136,7 +156,7 @@ public sealed class JobStore
             PipelineStage.Fusion =>
                 ComputeSha256Hex(string.Join('|',
                     "fusion",
-                    ComputeStageSettingsHash(PipelineStage.Transcribe, settings, ctx),
+                    ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx),
                     ComputeStageSettingsHash(PipelineStage.Acoustics, settings, ctx),
                     ComputeStageSettingsHash(PipelineStage.Vision, settings, ctx),
                     ComputeStageSettingsHash(PipelineStage.Linguistics, settings, ctx))),

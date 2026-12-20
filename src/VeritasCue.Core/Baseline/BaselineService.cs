@@ -232,4 +232,25 @@ public static class BaselineService
 
         return false;
     }
+
+    public static IReadOnlyList<TimeRange> IntersectRanges(
+        IReadOnlyList<TimeRange> first,
+        IReadOnlyList<TimeRange> second)
+    {
+        var result = new List<TimeRange>();
+        foreach (TimeRange a in first)
+        {
+            foreach (TimeRange b in second)
+            {
+                double start = Math.Max(a.StartSec, b.StartSec);
+                double end = Math.Min(a.EndSec, b.EndSec);
+                if (end > start)
+                {
+                    result.Add(new TimeRange(start, end));
+                }
+            }
+        }
+
+        return result.OrderBy(r => r.StartSec).ThenBy(r => r.EndSec).ToList();
+    }
 }

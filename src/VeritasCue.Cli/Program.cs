@@ -8,6 +8,7 @@ using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Pipeline;
 using VeritasCue.Core.Settings;
+using VeritasCue.Diarization;
 using VeritasCue.Media;
 using VeritasCue.Transcription;
 
@@ -29,9 +30,11 @@ public static class Program
         builder.Services.Configure<ToolOptions>(builder.Configuration.GetSection(ToolOptions.SectionName));
         builder.Services.Configure<YtDlpOptions>(builder.Configuration.GetSection(YtDlpOptions.SectionName));
         builder.Services.Configure<WhisperOptions>(builder.Configuration.GetSection(WhisperOptions.SectionName));
+        builder.Services.Configure<DiarizationOptions>(builder.Configuration.GetSection(DiarizationOptions.SectionName));
         builder.Services.AddSingleton(_ => new JobStore());
         builder.Services.AddVeritasMedia();
         builder.Services.AddVeritasTranscription();
+        builder.Services.AddVeritasDiarization();
         builder.Services.AddVeritasAcoustics();
         builder.Services.AddSingleton<AnalysisPipeline>();
 
@@ -63,6 +66,18 @@ public static class Program
         {
             Description = "Disable LLM linguistic analysis.",
         };
+        var noDiarizationOpt = new Option<bool>("--no-diarization")
+        {
+            Description = "Disable speaker diarization (single-subject fallback).",
+        };
+        var speakersOpt = new Option<int?>("--speakers")
+        {
+            Description = "Known number of speakers (omit for automatic estimation).",
+        };
+        var subjectOpt = new Option<string?>("--subject")
+        {
+            Description = "Override subject speaker ID (e.g. S2).",
+        };
         var denoiseOpt = new Option<bool>("--denoise")
         {
             Description = "Also extract a denoised WAV track for transcription.",
@@ -87,6 +102,9 @@ public static class Program
             langOpt,
             noVisionOpt,
             noLlmOpt,
+            noDiarizationOpt,
+            speakersOpt,
+            subjectOpt,
             denoiseOpt,
             modelOpt,
             outOpt,
@@ -99,6 +117,9 @@ public static class Program
             string lang = parseResult.GetValue(langOpt) ?? "auto";
             bool noVision = parseResult.GetValue(noVisionOpt);
             bool noLlm = parseResult.GetValue(noLlmOpt);
+            bool noDiarization = parseResult.GetValue(noDiarizationOpt);
+            int? numSpeakers = parseResult.GetValue(speakersOpt);
+            string? subjectSpeaker = parseResult.GetValue(subjectOpt);
             bool denoise = parseResult.GetValue(denoiseOpt);
             string model = parseResult.GetValue(modelOpt) ?? "ggml-large-v3-turbo-q5_0.bin";
 
@@ -119,7 +140,10 @@ public static class Program
                 BaselineSec: 30.0,
                 SubjectRanges: null,
                 Llm: null,
-                Thresholds: new Thresholds());
+                Thresholds: new Thresholds(),
+                EnableDiarization: !noDiarization,
+                NumSpeakers: numSpeakers,
+                SubjectSpeaker: subjectSpeaker);
 
             var pipeline = services.GetRequiredService<AnalysisPipeline>();
             var progress = new Progress<PipelineProgress>(p =>
@@ -161,9 +185,14 @@ public static class Program
                 Console.WriteLine($"Acoustics:  SNR {result.Acoustics.SnrDb:0.0} dB, quality=[{string.Join(", ", result.Acoustics.Quality)}], cues={result.Acoustics.Cues.Count}");
                 Console.WriteLine($"Baseline:   [{bl.WindowStartSec:0.0}-{bl.WindowEndSec:0.0}s] speech={bl.SpeechSec:0.0}s fallback={bl.IsFallback} F0={bl.F0MedianHz:0.0}±{bl.F0MadHz:0.0} Hz RMS={bl.RmsMedianDb:0.0}±{bl.RmsMadDb:0.0} dB rate={bl.SyllablesPerSecMedian:0.00} syl/s pauseP95={bl.PauseP95Sec:0.00}s");
                 Console.WriteLine($"JSON:       {result.TranscriptJsonPath}");
+                if (!string.IsNullOrWhiteSpace(result.SpeakersJsonPath))
+                {
+                    Console.WriteLine($"Speakers:   {result.SpeakersJsonPath}");
+                }
                 Console.WriteLine($"Acoustics:  {result.AcousticsJsonPath}");
                 Console.WriteLine($"SRT:        {srtPath}");
 
+                PrintSpeakerTable(result.Diarization);
                 PrintCueTable(result.Acoustics.Cues);
 
                 return ExitOk;
@@ -213,6 +242,39 @@ public static class Program
         return analyzeCmd;
     }
 
+    private static void PrintSpeakerTable(DiarizationResult? diarization)
+    {
+        if (diarization is null)
+        {
+            return;
+        }
+
+        Console.WriteLine();
+        if (!diarization.Enabled)
+        {
+            Console.WriteLine($"Speakers: diarization disabled/unavailable ({string.Join(", ", diarization.Quality)}).");
+            return;
+        }
+
+        if (diarization.Speakers.Count == 0)
+        {
+            Console.WriteLine("Speakers: none detected.");
+            return;
+        }
+
+        double totalSpeech = diarization.Speakers.Sum(s => s.TotalSpeechSec);
+        Console.WriteLine($"Speakers ({diarization.NumSpeakers} detected, overlap={diarization.OverlapSec:0.0}s, subject={diarization.SubjectSpeaker}):");
+        Console.WriteLine("ID    Speech %   Speech(s)  Turns  F0 Median   Role");
+        Console.WriteLine("----  ---------  ---------  -----  ----------  -------");
+        foreach (SpeakerInfo s in diarization.Speakers)
+        {
+            double pct = totalSpeech > 0 ? (s.TotalSpeechSec / totalSpeech) * 100.0 : 0.0;
+            string f0 = s.F0MedianHz.HasValue ? $"{s.F0MedianHz.Value:0.0} Hz" : "n/a";
+            string role = string.Equals(s.Id, diarization.SubjectSpeaker, StringComparison.Ordinal) ? "SUBJECT" : "";
+            Console.WriteLine($"{s.Id,-4}  {pct,7:0.0}%  {s.TotalSpeechSec,9:0.0}  {s.TurnCount,5}  {f0,-10}  {role}");
+        }
+    }
+
     private static void PrintCueTable(IReadOnlyList<Cue> cues)
     {
         Console.WriteLine();
@@ -249,6 +311,8 @@ public static class Program
             CheckTool(locator, "deno", required: false, ref missingRequired);
 
             CheckModel(locator, Path.Combine("whisper", "ggml-large-v3-turbo-q5_0.bin"), "whisper (default)", required: true, ref missingRequired);
+            CheckModel(locator, Path.Combine("diarization", "pyannote-segmentation-3-0.onnx"), "diarize (pyannote)", required: false, ref missingRequired);
+            CheckModel(locator, Path.Combine("diarization", "wespeaker_en_voxceleb_resnet34.onnx"), "diarize (wespeaker)", required: false, ref missingRequired);
             CheckModel(locator, Path.Combine("vision", "face_detection_yunet_2023mar.onnx"), "vision (YuNet)", required: false, ref missingRequired);
             CheckModel(locator, Path.Combine("vision", "lbfmodel.yaml"), "vision (LBF)", required: false, ref missingRequired);
 
