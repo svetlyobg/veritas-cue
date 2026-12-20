@@ -59,7 +59,9 @@ public sealed record FullPipelineResult(
     AcousticAnalysis Acoustics,
     string AcousticsJsonPath,
     AnalysisReport Report,
-    string ReportJsonPath);
+    string ReportJsonPath,
+    LinguisticAnalysis? Linguistics = null,
+    string? LinguisticsJsonPath = null);
 
 public sealed class AnalysisPipeline
 {
@@ -71,6 +73,7 @@ public sealed class AnalysisPipeline
     public const string SpeakersArtifact = "speakers.json";
     public const string AttributedTranscriptArtifact = "transcript.attributed.json";
     public const string AcousticsArtifact = "acoustics.json";
+    public const string LinguisticsArtifact = "linguistics.json";
     public const string ReportArtifact = "report.json";
 
     private const string DefaultSegmentationModel = "diarization/pyannote-segmentation-3-0.onnx";
@@ -84,6 +87,7 @@ public sealed class AnalysisPipeline
     private readonly IToolLocator? _toolLocator;
     private readonly IAcousticAnalyzer? _acousticAnalyzer;
     private readonly ISpeakerDiarizer? _speakerDiarizer;
+    private readonly ILinguisticAnalyzer? _linguisticAnalyzer;
     private readonly CueFusionService _cueFusionService;
 
     public AnalysisPipeline(
@@ -95,6 +99,7 @@ public sealed class AnalysisPipeline
         IToolLocator? toolLocator = null,
         IAcousticAnalyzer? acousticAnalyzer = null,
         ISpeakerDiarizer? speakerDiarizer = null,
+        ILinguisticAnalyzer? linguisticAnalyzer = null,
         CueFusionService? cueFusionService = null)
     {
         _mediaAcquirer = mediaAcquirer;
@@ -105,6 +110,7 @@ public sealed class AnalysisPipeline
         _toolLocator = toolLocator;
         _acousticAnalyzer = acousticAnalyzer;
         _speakerDiarizer = speakerDiarizer;
+        _linguisticAnalyzer = linguisticAnalyzer;
         _cueFusionService = cueFusionService ?? new CueFusionService();
     }
 
@@ -150,7 +156,7 @@ public sealed class AnalysisPipeline
         IProgress<PipelineProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        const int stageCount = 7;
+        const int stageCount = 8;
         AcousticsPipelineResult ac = await RunThroughAcousticsInternalAsync(
             input,
             settings,
@@ -160,6 +166,7 @@ public sealed class AnalysisPipeline
 
         string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
         StageHashContext hashContext = BuildHashContext(settings);
+        string linguisticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, settings, hashContext);
         string fusionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, settings, hashContext);
 
         var stages = new Dictionary<PipelineStage, StageRecord>();
@@ -174,6 +181,125 @@ public sealed class AnalysisPipeline
 
         try
         {
+            // Stage 6: linguistics
+            LinguisticAnalysis? linguistics = null;
+            string? linguisticsPath = null;
+
+            if (!settings.EnableLlm || _linguisticAnalyzer is null)
+            {
+                await MarkStageAsync(
+                    ac.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Linguistics,
+                    StageStatus.Skipped,
+                    null,
+                    linguisticsHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+
+                progress?.Report(new PipelineProgress(PipelineStage.Linguistics, 6, stageCount, 1.0, "Linguistic analysis skipped."));
+            }
+            else
+            {
+                if (CanResume(stages, PipelineStage.Linguistics, linguisticsHash, ac.JobDirectory, LinguisticsArtifact))
+                {
+                    linguistics = await _jobStore.ReadArtifactAsync(
+                        ac.JobId,
+                        LinguisticsArtifact,
+                        VeritasJson.Context.LinguisticAnalysis,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                if (linguistics is null)
+                {
+                    await MarkStageAsync(
+                        ac.JobId,
+                        input,
+                        overallSettingsHash,
+                        stages,
+                        PipelineStage.Linguistics,
+                        StageStatus.Running,
+                        LinguisticsArtifact,
+                        linguisticsHash,
+                        null,
+                        cancellationToken).ConfigureAwait(false);
+
+                    var lingProgress = CreateStageProgress(progress, PipelineStage.Linguistics, 6, stageCount, "Running linguistic analysis...");
+                    try
+                    {
+                        linguistics = await _linguisticAnalyzer.AnalyzeAsync(
+                            ac.Transcript,
+                            settings,
+                            ac.Diarization,
+                            lingProgress,
+                            cancellationToken).ConfigureAwait(false);
+
+                        await _jobStore.WriteArtifactAsync(
+                            ac.JobId,
+                            LinguisticsArtifact,
+                            linguistics,
+                            VeritasJson.Context.LinguisticAnalysis,
+                            cancellationToken).ConfigureAwait(false);
+
+                        StageStatus status = !linguistics.Completed && linguistics.Quality.Contains(QualityFlag.LlmUnavailable)
+                            ? StageStatus.Skipped
+                            : StageStatus.Completed;
+
+                        await MarkStageAsync(
+                            ac.JobId,
+                            input,
+                            overallSettingsHash,
+                            stages,
+                            PipelineStage.Linguistics,
+                            status,
+                            LinguisticsArtifact,
+                            linguisticsHash,
+                            null,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (LlmUnavailableException ex)
+                    {
+                        // SPEC §6.1: Stage 6 failure is non-fatal; report is still produced with LlmUnavailable.
+                        linguistics = new LinguisticAnalysis(
+                            VeritasJson.SchemaVersion,
+                            settings.Llm?.Provider ?? "ollama",
+                            settings.Llm?.Model ?? "unknown",
+                            Completed: false,
+                            Quality: [QualityFlag.LlmUnavailable],
+                            Claims: [],
+                            Cues: []);
+
+                        await _jobStore.WriteArtifactAsync(
+                            ac.JobId,
+                            LinguisticsArtifact,
+                            linguistics,
+                            VeritasJson.Context.LinguisticAnalysis,
+                            cancellationToken).ConfigureAwait(false);
+
+                        await MarkStageAsync(
+                            ac.JobId,
+                            input,
+                            overallSettingsHash,
+                            stages,
+                            PipelineStage.Linguistics,
+                            StageStatus.Failed,
+                            LinguisticsArtifact,
+                            linguisticsHash,
+                            ex.UserMessage,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    progress?.Report(new PipelineProgress(PipelineStage.Linguistics, 6, stageCount, 1.0, "Resumed linguistic analysis."));
+                }
+
+                linguisticsPath = Path.Combine(ac.JobDirectory, LinguisticsArtifact);
+            }
+
+            // Stage 7: fusion
             AnalysisReport? report = null;
             if (CanResume(stages, PipelineStage.Fusion, fusionHash, ac.JobDirectory, ReportArtifact))
             {
@@ -198,7 +324,7 @@ public sealed class AnalysisPipeline
                     null,
                     cancellationToken).ConfigureAwait(false);
 
-                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 6, stageCount, 0.0, "Fusing cues and building report..."));
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 7, stageCount, 0.0, "Fusing cues and building report..."));
 
                 report = _cueFusionService.Fuse(
                     ac.Source,
@@ -208,7 +334,7 @@ public sealed class AnalysisPipeline
                     ac.Diarization,
                     ac.Acoustics,
                     vision: null,
-                    linguistics: null);
+                    linguistics: linguistics);
 
                 await _jobStore.WriteArtifactAsync(
                     ac.JobId,
@@ -229,11 +355,11 @@ public sealed class AnalysisPipeline
                     null,
                     cancellationToken).ConfigureAwait(false);
 
-                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 6, stageCount, 1.0, "Fusion complete."));
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 7, stageCount, 1.0, "Fusion complete."));
             }
             else
             {
-                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 6, stageCount, 1.0, "Resumed fused report."));
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 7, stageCount, 1.0, "Resumed fused report."));
             }
 
             string reportPath = Path.Combine(ac.JobDirectory, ReportArtifact);
@@ -250,7 +376,9 @@ public sealed class AnalysisPipeline
                 ac.Acoustics,
                 ac.AcousticsJsonPath,
                 report,
-                reportPath);
+                reportPath,
+                linguistics,
+                linguisticsPath);
         }
         catch (OperationCanceledException)
         {

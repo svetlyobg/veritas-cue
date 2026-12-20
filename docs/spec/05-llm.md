@@ -126,6 +126,6 @@ Return JSON per schema. An empty list is common and correct.
 7. Contradictions: create one `Cue` (category `Contradiction`) at claim B's time, `RelatedCueIds`/evidence pointing to both segments with both quotes.
 
 ### 5.6 Recommended local models
-Configurable; ship default `gemma3:12b` and document alternatives (`qwen3:14b`, `qwen2.5:14b`). **Bulgarian quality of 7–8B models is weak; run the Milestone 6 evaluation set before choosing the default.** `num_ctx` default 8192; temperature 0; `keep_alive` "10m".
+Configurable. The maintainer's hardware limits local models to ≤ ~9B. M6 evaluates the models already installed: `qwen3.5:9b`, `qwen3:8b`, `qwen3.5:4b` (default chosen by best precision with recall ≥ 0.4; record in DECISIONS.md). Qwen3/3.5 are hybrid-thinking models: `OllamaClient` MUST send `"think": false` with `/api/chat` (thinking output breaks JSON-schema parsing and wastes time); make it an `LlmOptions.Think` setting, default false. `num_ctx` default 8192 (lower to 4096 if the model does not fit in VRAM); temperature 0; `keep_alive` "10m". Expect weak Bulgarian at ≤ 9B: precision matters more than recall, so if no model reaches precision ≥ 0.6 on bg, ship with LLM cues disabled by default for bg and lexicon-only hedging. Larger/cloud models remain configurable; a cloud provider requires the per-job consent dialog (§6.7) because transcripts may be private.
 
 ---

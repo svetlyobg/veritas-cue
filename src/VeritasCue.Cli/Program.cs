@@ -1,15 +1,21 @@
 using System.CommandLine;
+using System.Diagnostics;
+using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using VeritasCue.Acoustics;
 using VeritasCue.Core.Abstractions;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Pipeline;
+using VeritasCue.Core.Serialization;
 using VeritasCue.Core.Settings;
 using VeritasCue.Diarization;
+using VeritasCue.Llm;
 using VeritasCue.Media;
 using VeritasCue.Reporting;
 using VeritasCue.Transcription;
@@ -33,11 +39,13 @@ public static class Program
         builder.Services.Configure<YtDlpOptions>(builder.Configuration.GetSection(YtDlpOptions.SectionName));
         builder.Services.Configure<WhisperOptions>(builder.Configuration.GetSection(WhisperOptions.SectionName));
         builder.Services.Configure<DiarizationOptions>(builder.Configuration.GetSection(DiarizationOptions.SectionName));
+        builder.Services.Configure<LlmOptions>(builder.Configuration.GetSection(LlmOptions.SectionName));
         builder.Services.AddSingleton(_ => new JobStore());
         builder.Services.AddVeritasMedia();
         builder.Services.AddVeritasTranscription();
         builder.Services.AddVeritasDiarization();
         builder.Services.AddVeritasAcoustics();
+        builder.Services.AddVeritasLlm();
         builder.Services.AddSingleton<CueFusionService>();
         builder.Services.AddVeritasReporting();
         builder.Services.AddSingleton<AnalysisPipeline>();
@@ -47,6 +55,7 @@ public static class Program
         var rootCommand = new RootCommand("veritas-cue (vcue) — behavioral and linguistic cue analyzer");
         rootCommand.Subcommands.Add(BuildAnalyzeCommand(host.Services));
         rootCommand.Subcommands.Add(BuildDoctorCommand(host.Services));
+        rootCommand.Subcommands.Add(BuildEvalCommand(host.Services));
 
         return await rootCommand.Parse(args).InvokeAsync().ConfigureAwait(false);
     }
@@ -158,6 +167,7 @@ public static class Program
 
             string exportDir = Path.GetFullPath(string.IsNullOrWhiteSpace(outDir) ? "exports" : outDir);
 
+            var llmOptions = services.GetRequiredService<IOptions<LlmOptions>>().Value;
             var settings = new AnalysisSettings(
                 LanguageMode: langMode,
                 WhisperModel: model,
@@ -166,7 +176,7 @@ public static class Program
                 EnableLlm: !noLlm,
                 BaselineSec: 30.0,
                 SubjectRanges: null,
-                Llm: null,
+                Llm: noLlm ? null : llmOptions.ToSnapshot(),
                 Thresholds: new Thresholds(),
                 EnableDiarization: !noDiarization,
                 NumSpeakers: numSpeakers,
@@ -427,5 +437,235 @@ public static class Program
         {
             Console.WriteLine("  [WARN]    ollama               not reachable at http://localhost:11434 (optional)");
         }
+    }
+
+    private sealed record ExpectedEvalCue(string Category, IReadOnlyList<string> SegmentIds);
+    private sealed record ExpectedEvalFile(string Language, string? SubjectSpeaker, IReadOnlyList<ExpectedEvalCue> Cues);
+
+    private static Command BuildEvalCommand(IServiceProvider services)
+    {
+        var fixturesOpt = new Option<string>("--fixtures")
+        {
+            Description = "Directory containing *.transcript.json and *.expected.json evaluation fixtures.",
+            DefaultValueFactory = _ => Path.Combine("tests", "fixtures", "eval"),
+        };
+        var modelOpt = new Option<string?>("--model")
+        {
+            Description = "Ollama model name to evaluate (e.g. qwen3.5:9b, qwen3:8b, qwen3.5:4b).",
+        };
+        var endpointOpt = new Option<string>("--endpoint")
+        {
+            Description = "Ollama base URL.",
+            DefaultValueFactory = _ => "http://localhost:11434",
+        };
+        var numCtxOpt = new Option<int>("--num-ctx")
+        {
+            Description = "Context window size (num_ctx).",
+            DefaultValueFactory = _ => 8192,
+        };
+
+        var evalCmd = new Command("eval", "Evaluate local LLM precision/recall on synthetic linguistic fixtures.")
+        {
+            fixturesOpt,
+            modelOpt,
+            endpointOpt,
+            numCtxOpt,
+        };
+
+        evalCmd.SetAction(async (parseResult, cancellationToken) =>
+        {
+            string fixturesDir = Path.GetFullPath(parseResult.GetValue(fixturesOpt) ?? Path.Combine("tests", "fixtures", "eval"));
+            LlmOptions baseOpts = services.GetRequiredService<IOptions<LlmOptions>>().Value;
+            string model = parseResult.GetValue(modelOpt) ?? baseOpts.Model;
+            string endpoint = parseResult.GetValue(endpointOpt) ?? baseOpts.Endpoint;
+            int numCtx = parseResult.GetValue(numCtxOpt);
+
+            if (!Directory.Exists(fixturesDir))
+            {
+                Console.Error.WriteLine($"Error: Fixtures directory not found: '{fixturesDir}'.");
+                return ExitInputError;
+            }
+
+            string[] transcriptFiles = Directory.GetFiles(fixturesDir, "*.transcript.json")
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (transcriptFiles.Length == 0)
+            {
+                Console.Error.WriteLine($"Error: No *.transcript.json files found in '{fixturesDir}'.");
+                return ExitInputError;
+            }
+
+            var evalOpts = new LlmOptions
+            {
+                Provider = "ollama",
+                Endpoint = endpoint,
+                Model = model,
+                Temperature = 0.0,
+                NumCtx = numCtx,
+                Think = false,
+                KeepAlive = "10m",
+                TimeoutSec = 180,
+                MaxRetries = 1,
+            };
+
+            using var http = new HttpClient();
+            var client = new OllamaClient(http, evalOpts);
+            OllamaHealthStatus health = await client.CheckHealthAsync(cancellationToken).ConfigureAwait(false);
+            if (!health.IsReachable || !health.ModelAvailable)
+            {
+                Console.Error.WriteLine($"Error: {health.Message}");
+                return ExitToolMissing;
+            }
+
+            var promptLib = services.GetRequiredService<PromptLibrary>();
+            var analyzer = new LinguisticAnalyzer(client, promptLib, Options.Create(evalOpts));
+
+            var catStats = new Dictionary<string, (int Tp, int Fp, int Fn)>(StringComparer.OrdinalIgnoreCase);
+            var langStats = new Dictionary<string, (int Tp, int Fp, int Fn)>(StringComparer.OrdinalIgnoreCase);
+            var sw = Stopwatch.StartNew();
+
+            Console.WriteLine($"Evaluating model '{model}' (think=false, num_ctx={numCtx}) on {transcriptFiles.Length} fixtures...");
+
+            foreach (string trnPath in transcriptFiles)
+            {
+                string stem = trnPath[..^".transcript.json".Length];
+                string expectedPath = stem + ".expected.json";
+                if (!File.Exists(expectedPath))
+                {
+                    Console.Error.WriteLine($"Skipping '{Path.GetFileName(trnPath)}' (missing .expected.json).");
+                    continue;
+                }
+
+                Transcript transcript = JsonSerializer.Deserialize(
+                    await File.ReadAllTextAsync(trnPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false),
+                    VeritasJson.Context.Transcript)!;
+
+                ExpectedEvalFile expected = JsonSerializer.Deserialize<ExpectedEvalFile>(
+                    await File.ReadAllTextAsync(expectedPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false),
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+
+                var settings = new AnalysisSettings(
+                    LanguageMode: expected.Language.Equals("bg", StringComparison.OrdinalIgnoreCase) ? LanguageMode.Bg : LanguageMode.En,
+                    WhisperModel: "eval",
+                    Denoise: false,
+                    EnableVision: false,
+                    EnableLlm: true,
+                    BaselineSec: 30.0,
+                    SubjectRanges: null,
+                    Llm: evalOpts.ToSnapshot(),
+                    Thresholds: new Thresholds(),
+                    SubjectSpeaker: expected.SubjectSpeaker);
+
+                IReadOnlyList<Cue> predicted = await analyzer.RunPassAOnlyAsync(
+                    transcript,
+                    settings,
+                    expected.SubjectSpeaker,
+                    cancellationToken).ConfigureAwait(false);
+
+                var matchedExpected = new bool[expected.Cues.Count];
+                int fileTp = 0;
+                int fileFp = 0;
+
+                foreach (Cue pred in predicted)
+                {
+                    string predCat = pred.Category.ToString();
+                    HashSet<string> predSegs = pred.Evidence
+                        .Where(e => !string.IsNullOrWhiteSpace(e.SegmentId))
+                        .Select(e => e.SegmentId!)
+                        .ToHashSet(StringComparer.Ordinal);
+
+                    int matchIdx = -1;
+                    for (int i = 0; i < expected.Cues.Count; i++)
+                    {
+                        if (matchedExpected[i])
+                        {
+                            continue;
+                        }
+
+                        ExpectedEvalCue exp = expected.Cues[i];
+                        if (string.Equals(exp.Category, predCat, StringComparison.OrdinalIgnoreCase) &&
+                            (exp.SegmentIds.Count == 0 || exp.SegmentIds.Any(predSegs.Contains)))
+                        {
+                            matchIdx = i;
+                            break;
+                        }
+                    }
+
+                    if (matchIdx >= 0)
+                    {
+                        matchedExpected[matchIdx] = true;
+                        fileTp++;
+                        IncrementStat(catStats, predCat, tp: 1, fp: 0, fn: 0);
+                        IncrementStat(langStats, expected.Language, tp: 1, fp: 0, fn: 0);
+                    }
+                    else
+                    {
+                        fileFp++;
+                        IncrementStat(catStats, predCat, tp: 0, fp: 1, fn: 0);
+                        IncrementStat(langStats, expected.Language, tp: 0, fp: 1, fn: 0);
+                    }
+                }
+
+                int fileFn = 0;
+                for (int i = 0; i < expected.Cues.Count; i++)
+                {
+                    if (!matchedExpected[i])
+                    {
+                        fileFn++;
+                        IncrementStat(catStats, expected.Cues[i].Category, tp: 0, fp: 0, fn: 1);
+                        IncrementStat(langStats, expected.Language, tp: 0, fp: 0, fn: 1);
+                    }
+                }
+
+                Console.WriteLine(FormattableString.Invariant(
+                    $"  {Path.GetFileName(stem),-28} [{expected.Language}] exp={expected.Cues.Count} pred={predicted.Count} TP={fileTp} FP={fileFp} FN={fileFn}"));
+            }
+
+            sw.Stop();
+            Console.WriteLine();
+            Console.WriteLine(FormattableString.Invariant($"Results for {model} (elapsed {sw.Elapsed.TotalSeconds:0.0}s):"));
+            Console.WriteLine("Category         TP   FP   FN   Prec    Rec     F1");
+            Console.WriteLine("---------------  ---  ---  ---  ------  ------  ------");
+            foreach (var kv in catStats.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                PrintMetricRow(kv.Key, kv.Value.Tp, kv.Value.Fp, kv.Value.Fn);
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("Scope            TP   FP   FN   Prec    Rec     F1");
+            Console.WriteLine("---------------  ---  ---  ---  ------  ------  ------");
+            int totTp = 0;
+            int totFp = 0;
+            int totFn = 0;
+            foreach (var kv in langStats.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                PrintMetricRow(kv.Key.ToUpperInvariant(), kv.Value.Tp, kv.Value.Fp, kv.Value.Fn);
+                totTp += kv.Value.Tp;
+                totFp += kv.Value.Fp;
+                totFn += kv.Value.Fn;
+            }
+
+            PrintMetricRow("OVERALL", totTp, totFp, totFn);
+            return ExitOk;
+        });
+
+        return evalCmd;
+    }
+
+    private static void IncrementStat(Dictionary<string, (int Tp, int Fp, int Fn)> map, string key, int tp, int fp, int fn)
+    {
+        (int Tp, int Fp, int Fn) cur = map.TryGetValue(key, out var existing) ? existing : (0, 0, 0);
+        map[key] = (cur.Tp + tp, cur.Fp + fp, cur.Fn + fn);
+    }
+
+    private static void PrintMetricRow(string label, int tp, int fp, int fn)
+    {
+        double prec = (tp + fp) > 0 ? tp / (double)(tp + fp) : 1.0;
+        double rec = (tp + fn) > 0 ? tp / (double)(tp + fn) : 1.0;
+        double f1 = (prec + rec) > 0 ? (2.0 * prec * rec) / (prec + rec) : 0.0;
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"{label,-15}  {tp,3}  {fp,3}  {fn,3}  {prec,6:0.00}  {rec,6:0.00}  {f1,6:0.00}"));
     }
 }

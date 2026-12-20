@@ -31,7 +31,7 @@ External binaries and model weights are excluded from Git. Run `./setup.ps1` (Po
 
 1. **FFmpeg, yt-dlp & Deno:** Download `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe` and `deno.exe` into `tools/`. Deno is required by `yt-dlp` for YouTube downloads.
 2. **Whisper Model:** Download `ggml-large-v3-turbo-q5_0.bin` (~575 MB, recommended default for Bulgarian and English) into `models/whisper/`.
-3. **LLM (Optional):** Install [Ollama](https://ollama.com/) locally and pull a model (e.g., `ollama pull gemma3:12b`). The app communicates via the `/api/chat` endpoint.
+3. **LLM (Optional):** Install [Ollama](https://ollama.com/) locally and pull a model (e.g., `ollama pull qwen3.5:9b`). The app communicates via the `/api/chat` endpoint.
 
 ## Build
 Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).

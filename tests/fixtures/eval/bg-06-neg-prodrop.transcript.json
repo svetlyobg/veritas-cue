@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "bg",
+  "languageShare": {
+    "bg": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 2.8,
+      "text": "Пристигнахте ли навреме за срещата?",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 3.2,
+      "endSec": 9.8,
+      "text": "Да, влязох в залата в девет часа, представих графика и отговорих на всички въпроси.",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

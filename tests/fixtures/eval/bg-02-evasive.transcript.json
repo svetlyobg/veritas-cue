@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "bg",
+  "languageShare": {
+    "bg": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 5.0,
+      "text": "Вие ли одобрихте превода от десет хиляди лева към новата фирма?",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 5.4,
+      "endSec": 12.4,
+      "text": "Въпросът не е в това, не мога да коментирам вътрешни процеси, това е съвсем друга тема.",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

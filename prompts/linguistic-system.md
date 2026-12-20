@@ -6,7 +6,12 @@ return no cue. An empty list is a correct and common answer.
 
 INPUT FORMAT
 You receive a window of transcript lines:
-  [segmentId] [start-end seconds] [lang] text
+  [segmentId] [start-end seconds] [speaker] [lang] text
+The header names the SUBJECT speaker (e.g. SUBJECT = S2). Other speakers are usually
+interviewers or other participants. Report cues ONLY on the SUBJECT's lines. Use other
+speakers' lines to understand which question is being answered: "evasive" and
+"deflection" require a question from another speaker (or a restated question) right
+before the subject's answer.
 Lines marked CONTEXT are for understanding only; never report cues on them.
 The transcript comes from automatic speech recognition and may contain recognition
 errors, missing punctuation and wrong word boundaries. Never treat a likely

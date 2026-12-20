@@ -79,6 +79,7 @@ public interface ILinguisticAnalyzer
     Task<LinguisticAnalysis> AnalyzeAsync(
         Transcript transcript,
         AnalysisSettings settings,
+        DiarizationResult? diarization = null,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default);
 }
