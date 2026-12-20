@@ -40,14 +40,13 @@ models/*.gguf
 models/*.onnx
 
 # Test media & generated reports
-samples/*.mp4
-samples/*.mov
-samples/*.mkv
-samples/*.webm
-samples/*.wav
-exports/*.json
-exports/*.md
-exports/*.pdf
+# Private media, transcripts and reports: whitelist, everything else ignored
+# (samples/ may contain private meeting recordings — never commit them)
+samples/**
+!samples/README.md
+!samples/.gitkeep
+exports/**
+!exports/.gitkeep
 
 # OS & Logs
 .DS_Store
@@ -71,3 +70,9 @@ TestResults/
 publish/
 artifacts/
 
+# Secrets & local settings
+.env
+*.env
+cookies*.txt
+*.cookies
+appsettings.*.local.json
