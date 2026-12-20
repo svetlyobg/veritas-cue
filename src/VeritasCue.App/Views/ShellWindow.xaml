@@ -13,6 +13,10 @@
         Foreground="#E6E9F0"
         FontFamily="Segoe UI Variable, Segoe UI"
         WindowStartupLocation="CenterScreen">
+  <Window.InputBindings>
+    <KeyBinding Key="Z" Modifiers="Control" Command="{Binding UndoSpeakerEditCommand}" />
+  </Window.InputBindings>
+
   <Window.Resources>
     <conv:CueCategoryToBrushConverter x:Key="CategoryToBrush" />
     <conv:HexToBrushConverter x:Key="HexToBrush" />
@@ -42,6 +46,7 @@
         <Separator />
         <MenuItem Header="Export _JSON…" Command="{Binding ExportJsonCommand}" IsEnabled="{Binding HasReport}" />
         <MenuItem Header="Export _Markdown…" Command="{Binding ExportMarkdownCommand}" IsEnabled="{Binding HasReport}" />
+        <MenuItem Header="Export _filtered transcript (MD)…" Command="{Binding ExportFilteredTranscriptMarkdownCommand}" IsEnabled="{Binding HasReport}" />
         <Separator />
         <MenuItem Header="E_xit" Click="OnExitClick" />
       </MenuItem>
@@ -281,12 +286,28 @@
 
         <TabItem Header="Speakers">
           <DockPanel Margin="10">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+              <Button DockPanel.Dock="Right"
+                      Content="Undo (Ctrl+Z)"
+                      Command="{Binding Speakers.UndoCommand}"
+                      IsEnabled="{Binding Speakers.CanUndo}"
+                      Padding="8,2"
+                      FontSize="11"
+                      Margin="8,0,0,0" />
+              <TextBlock Text="{Binding Speakers.StatusMessage}"
+                         Foreground="#9AA4B8"
+                         FontSize="12"
+                         TextWrapping="Wrap"
+                         VerticalAlignment="Center" />
+            </DockPanel>
+
             <TextBlock DockPanel.Dock="Top"
-                       Text="{Binding Speakers.StatusMessage}"
-                       Foreground="#9AA4B8"
-                       FontSize="12"
-                       Margin="0,0,0,8"
-                       TextWrapping="Wrap" />
+                       Text="{Binding Speakers.InterruptionsSummary}"
+                       Visibility="{Binding Speakers.InterruptionsSummary, Converter={StaticResource NullToVis}}"
+                       Foreground="#F9C74F"
+                       FontSize="11.5"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,8" />
 
             <ListBox ItemsSource="{Binding Speakers.Speakers}"
                      Background="Transparent"
@@ -313,7 +334,8 @@
                       <TextBlock Grid.Row="0" Grid.Column="1"
                                  Text="{Binding SummaryText}"
                                  FontWeight="SemiBold"
-                                 Foreground="#E6E9F0" />
+                                 Foreground="#E6E9F0"
+                                 TextWrapping="Wrap" />
 
                       <Button Grid.Row="0" Grid.Column="2"
                               Content="Set Subject"
@@ -321,26 +343,46 @@
                               CommandParameter="{Binding}"
                               Visibility="{Binding IsSubject, Converter={StaticResource InvBoolToVis}}"
                               Padding="8,2"
-                              FontSize="11" />
+                              FontSize="11"
+                              Margin="6,0,0,0" />
 
                       <Border Grid.Row="0" Grid.Column="2"
                               Background="#214E34"
                               CornerRadius="3"
                               Padding="8,2"
+                              Margin="6,0,0,0"
                               Visibility="{Binding IsSubject, Converter={StaticResource BoolToVis}}">
                         <TextBlock Text="SUBJECT" Foreground="#69DB7C" FontWeight="Bold" FontSize="11" />
                       </Border>
 
-                      <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0">
+                      <WrapPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0">
                         <TextBlock Text="Label:" Foreground="#9AA4B8" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" />
                         <TextBox Text="{Binding Label, UpdateSourceTrigger=PropertyChanged}"
-                                 Width="180"
+                                 Tag="{Binding}"
+                                 LostFocus="OnSpeakerLabelLostFocus"
+                                 KeyDown="OnSpeakerLabelKeyDown"
+                                 Width="140"
                                  Background="#14161B"
                                  Foreground="#E6E9F0"
                                  BorderBrush="#363C4A"
                                  Padding="5,2"
-                                 FontSize="12" />
-                      </StackPanel>
+                                 FontSize="12"
+                                 Margin="0,0,8,0" />
+                        <Button Content="Merge into…"
+                                Tag="{Binding}"
+                                Click="OnMergeSpeakerClick"
+                                IsEnabled="{Binding DataContext.Speakers.CanModifySpeakers, RelativeSource={RelativeSource AncestorType=Window}}"
+                                Padding="7,2"
+                                FontSize="11"
+                                Margin="0,0,4,0" />
+                        <Button Content="Dissolve"
+                                Command="{Binding DataContext.Speakers.DissolveSpeakerCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                CommandParameter="{Binding}"
+                                IsEnabled="{Binding DataContext.Speakers.CanModifySpeakers, RelativeSource={RelativeSource AncestorType=Window}}"
+                                ToolTip="Reassign each turn of this speaker to the nearest remaining speaker by voice embedding"
+                                Padding="7,2"
+                                FontSize="11" />
+                      </WrapPanel>
                     </Grid>
                   </Border>
                 </DataTemplate>
@@ -364,6 +406,7 @@
                                 Cues="{Binding Timeline.Cues}"
                                 SpeakerTurns="{Binding Timeline.SpeakerTurns}"
                                 SpeakerColors="{Binding Timeline.SpeakerColors}"
+                                SpeakerLabels="{Binding Timeline.SpeakerLabels}"
                                 SelectedCue="{Binding Timeline.SelectedCue, Mode=TwoWay}" />
     </Border>
 
@@ -371,13 +414,39 @@
     <Border Grid.Row="6" Margin="8,4,8,6" Background="#181B22" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4">
       <DockPanel>
         <DockPanel DockPanel.Dock="Top" Margin="8,6">
-          <TextBlock DockPanel.Dock="Left" Text="Transcript" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock DockPanel.Dock="Left" Text="Transcript" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-            <TextBlock Text="Filter:" Foreground="#9AA4B8" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <TextBlock Text="Cue:" Foreground="#9AA4B8" VerticalAlignment="Center" Margin="0,0,6,0" />
             <ComboBox ItemsSource="{Binding Transcript.FilterOptions}"
                       SelectedItem="{Binding Transcript.SelectedFilter}"
-                      Width="160" />
+                      Width="145" />
+            <Button Content="Export filtered (MD)"
+                    Command="{Binding ExportFilteredTranscriptMarkdownCommand}"
+                    IsEnabled="{Binding HasReport}"
+                    Padding="8,3"
+                    FontSize="11.5"
+                    Margin="8,0,0,0" />
           </StackPanel>
+          <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+            <ItemsControl ItemsSource="{Binding Transcript.SpeakerFilters}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <CheckBox IsChecked="{Binding IsSelected}" Margin="0,0,8,0" VerticalAlignment="Center" Foreground="#D4D8E2">
+                    <StackPanel Orientation="Horizontal">
+                      <Border Width="8" Height="8" CornerRadius="4" Margin="0,0,4,0" VerticalAlignment="Center"
+                              Background="{Binding ColorHex, Converter={StaticResource HexToBrush}}" />
+                      <TextBlock Text="{Binding DisplayName}" FontSize="11.5" />
+                    </StackPanel>
+                  </CheckBox>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </WrapPanel>
         </DockPanel>
 
         <DataGrid x:Name="TranscriptGrid"
@@ -385,7 +454,7 @@
                   SelectedItem="{Binding Transcript.SelectedRow, Mode=TwoWay}"
                   AutoGenerateColumns="False"
                   IsReadOnly="True"
-                  SelectionMode="Single"
+                  SelectionMode="Extended"
                   HeadersVisibility="Column"
                   GridLinesVisibility="Horizontal"
                   HorizontalGridLinesBrush="#252932"
@@ -399,7 +468,11 @@
                   VirtualizingPanel.VirtualizationMode="Recycling"
                   MouseDoubleClick="OnTranscriptRowDoubleClick"
                   SelectionChanged="OnTranscriptSelectionChanged"
+                  ContextMenuOpening="OnTranscriptContextMenuOpening"
                   ScrollViewer.ScrollChanged="OnTranscriptScrollChanged">
+          <DataGrid.ContextMenu>
+            <ContextMenu />
+          </DataGrid.ContextMenu>
           <DataGrid.Columns>
             <DataGridTemplateColumn Header="" Width="8">
               <DataGridTemplateColumn.CellTemplate>
@@ -410,16 +483,29 @@
             </DataGridTemplateColumn>
             <DataGridTextColumn Header="Start" Binding="{Binding StartText}" Width="70" />
             <DataGridTextColumn Header="End" Binding="{Binding EndText}" Width="70" />
-            <DataGridTextColumn Header="Speaker" Binding="{Binding SpeakerDisplay}" Width="110" />
+            <DataGridTextColumn Header="Speaker" Binding="{Binding SpeakerDisplay}" Width="130" />
             <DataGridTextColumn Header="Lang" Binding="{Binding Language}" Width="46" />
-            <DataGridTextColumn Header="Text" Binding="{Binding Text}" Width="*">
-              <DataGridTextColumn.ElementStyle>
-                <Style TargetType="TextBlock">
-                  <Setter Property="TextWrapping" Value="Wrap" />
-                  <Setter Property="Padding" Value="4,2" />
-                </Style>
-              </DataGridTextColumn.ElementStyle>
-            </DataGridTextColumn>
+            <DataGridTemplateColumn Header="Text" Width="*">
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="4,2">
+                    <Border DockPanel.Dock="Left"
+                            Background="#4A3810"
+                            BorderBrush="#F9C74F"
+                            BorderThickness="1"
+                            CornerRadius="3"
+                            Padding="4,0"
+                            Margin="0,0,6,0"
+                            VerticalAlignment="Center"
+                            Visibility="{Binding IsOverlap, Converter={StaticResource BoolToVis}}"
+                            ToolTip="overlapping speech — acoustic cues disabled, words of the quieter speaker may be missing">
+                      <TextBlock Text="⇄ overlap" Foreground="#F9C74F" FontSize="10" FontWeight="SemiBold" />
+                    </Border>
+                    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                  </DockPanel>
+                </DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
             <DataGridTemplateColumn Header="Cues" Width="210">
               <DataGridTemplateColumn.CellTemplate>
                 <DataTemplate>

@@ -4,24 +4,29 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using VeritasCue.App.Converters;
+using VeritasCue.Core.Diarization;
 using VeritasCue.Core.Models;
 
 namespace VeritasCue.App.Controls;
 
 /// <summary>
-/// Custom <see cref="FrameworkElement"/> rendering speaker turns, multi-lane cue bars
-/// (SPEC §3.4 colors and severity opacities), time ruler, playhead, click-to-seek,
-/// mouse-wheel zoom, and hover tooltips.
+/// Custom <see cref="FrameworkElement"/> rendering speaker turns (with overlap hatching),
+/// multi-lane cue bars (SPEC §3.4 colors and severity opacities), time ruler, playhead,
+/// click-to-seek, mouse-wheel zoom, speaker-turn context menu, and hover tooltips.
 /// </summary>
 public sealed class TimelineControl : FrameworkElement
 {
     private const double LabelColumnWidth = 96.0;
     private const double RulerHeight = 20.0;
-    private const double SpeakerLaneHeight = 14.0;
+    private const double SpeakerLaneHeight = 16.0;
     private const double CueLaneHeight = 22.0;
     private const double LaneGap = 3.0;
 
+    private static readonly DrawingBrush OverlapHatchBrush = CreateOverlapHatchBrush();
+
     private readonly List<(Rect Bounds, Cue Cue)> _hitRects = [];
+    private readonly List<(Rect Bounds, SpeakerTurn Turn)> _turnHitRects = [];
+    private readonly List<(Rect Bounds, TimeRange Range)> _overlapHitRects = [];
     private readonly ToolTip _hoverTip = new();
 
     public static readonly DependencyProperty DurationSecProperty = DependencyProperty.Register(
@@ -56,12 +61,17 @@ public sealed class TimelineControl : FrameworkElement
         nameof(SpeakerColors), typeof(IReadOnlyDictionary<string, string>), typeof(TimelineControl),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty SpeakerLabelsProperty = DependencyProperty.Register(
+        nameof(SpeakerLabels), typeof(IReadOnlyDictionary<string, string?>), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
     public static readonly DependencyProperty SelectedCueProperty = DependencyProperty.Register(
         nameof(SelectedCue), typeof(Cue), typeof(TimelineControl),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.BindsTwoWayByDefault));
 
     public event Action<double>? SeekRequested;
     public event Action<Cue>? CueSelected;
+    public event Action<SpeakerTurn, Point>? SpeakerTurnRightClicked;
 
     public TimelineControl()
     {
@@ -119,6 +129,12 @@ public sealed class TimelineControl : FrameworkElement
         set => SetValue(SpeakerColorsProperty, value);
     }
 
+    public IReadOnlyDictionary<string, string?>? SpeakerLabels
+    {
+        get => (IReadOnlyDictionary<string, string?>?)GetValue(SpeakerLabelsProperty);
+        set => SetValue(SpeakerLabelsProperty, value);
+    }
+
     public Cue? SelectedCue
     {
         get => (Cue?)GetValue(SelectedCueProperty);
@@ -139,6 +155,8 @@ public sealed class TimelineControl : FrameworkElement
     {
         base.OnRender(dc);
         _hitRects.Clear();
+        _turnHitRects.Clear();
+        _overlapHitRects.Clear();
 
         double width = ActualWidth;
         double height = ActualHeight;
@@ -210,7 +228,32 @@ public sealed class TimelineControl : FrameworkElement
                 string hex = SpeakerColors is not null && SpeakerColors.TryGetValue(turn.Speaker, out string? c)
                     ? c
                     : "#5C7CFA";
-                dc.DrawRectangle(CreateBrush(hex, 0.75), null, new Rect(x1, y + 2, x2 - x1, SpeakerLaneHeight - 4));
+                var turnRect = new Rect(x1, y + 2, x2 - x1, SpeakerLaneHeight - 4);
+                dc.DrawRectangle(CreateBrush(hex, 0.78), null, turnRect);
+                _turnHitRects.Add((turnRect, turn));
+            }
+
+            // Draw diagonal hatching over overlapping speech intervals (M7.1 item 9)
+            IReadOnlyList<TimeRange> overlaps = InterruptionCounter.ComputeOverlapIntervals(turns);
+            Pen overlapBorder = new(CreateBrush("#F9C74F", 0.85), 1.0);
+            overlapBorder.Freeze();
+            foreach (TimeRange ov in overlaps)
+            {
+                if (ov.EndSec < viewStart || ov.StartSec > viewEnd)
+                {
+                    continue;
+                }
+
+                double ox1 = Math.Max(LabelColumnWidth, TimeToX(ov.StartSec));
+                double ox2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(ov.EndSec));
+                if (ox2 - ox1 < 2.0)
+                {
+                    ox2 = ox1 + 2.0;
+                }
+
+                var ovRect = new Rect(ox1, y + 1, ox2 - ox1, SpeakerLaneHeight - 2);
+                dc.DrawRectangle(OverlapHatchBrush, overlapBorder, ovRect);
+                _overlapHitRects.Add((ovRect, ov));
             }
 
             y += SpeakerLaneHeight + LaneGap;
@@ -298,6 +341,22 @@ public sealed class TimelineControl : FrameworkElement
         SeekRequested?.Invoke(targetSec);
     }
 
+    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonUp(e);
+        Point pos = e.GetPosition(this);
+        for (int i = _turnHitRects.Count - 1; i >= 0; i--)
+        {
+            (Rect rect, SpeakerTurn turn) = _turnHitRects[i];
+            if (rect.Contains(pos))
+            {
+                SpeakerTurnRightClicked?.Invoke(turn, pos);
+                e.Handled = true;
+                return;
+            }
+        }
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
@@ -306,8 +365,38 @@ public sealed class TimelineControl : FrameworkElement
         {
             if (rect.Contains(pos))
             {
+                string spkSuffix = !string.IsNullOrWhiteSpace(cue.Speaker)
+                    ? $" · {FormatSpeaker(cue.Speaker)}"
+                    : string.Empty;
                 _hoverTip.Content = FormattableString.Invariant(
-                    $"[{SecondsToTimestampConverter.Format(cue.StartSec)}–{SecondsToTimestampConverter.Format(cue.EndSec)}] {cue.Category} ({cue.Severity}, conf {cue.Confidence:0.00})\n{cue.Title}");
+                    $"[{SecondsToTimestampConverter.Format(cue.StartSec)}–{SecondsToTimestampConverter.Format(cue.EndSec)}] {cue.Category} ({cue.Severity}, conf {cue.Confidence:0.00}){spkSuffix}\n{cue.Title}");
+                _hoverTip.Visibility = Visibility.Visible;
+                _hoverTip.IsOpen = true;
+                Cursor = Cursors.Hand;
+                return;
+            }
+        }
+
+        foreach (var (rect, ov) in _overlapHitRects)
+        {
+            if (rect.Contains(pos))
+            {
+                _hoverTip.Content = FormattableString.Invariant(
+                    $"[{SecondsToTimestampConverter.Format(ov.StartSec)}–{SecondsToTimestampConverter.Format(ov.EndSec)}] Overlapping speech\nAcoustic cues disabled; words of quieter speaker may be missing.");
+                _hoverTip.Visibility = Visibility.Visible;
+                _hoverTip.IsOpen = true;
+                Cursor = Cursors.Arrow;
+                return;
+            }
+        }
+
+        for (int i = _turnHitRects.Count - 1; i >= 0; i--)
+        {
+            (Rect rect, SpeakerTurn turn) = _turnHitRects[i];
+            if (rect.Contains(pos))
+            {
+                _hoverTip.Content = FormattableString.Invariant(
+                    $"[{SecondsToTimestampConverter.Format(turn.StartSec)}–{SecondsToTimestampConverter.Format(turn.EndSec)}] {FormatSpeaker(turn.Speaker)}\nRight-click to reassign speaker");
                 _hoverTip.Visibility = Visibility.Visible;
                 _hoverTip.IsOpen = true;
                 Cursor = Cursors.Hand;
@@ -317,7 +406,7 @@ public sealed class TimelineControl : FrameworkElement
 
         _hoverTip.IsOpen = false;
         _hoverTip.Visibility = Visibility.Collapsed;
-        Cursor = pos.X >= LabelColumnWidth ? Cursors.Arrow : Cursors.Arrow;
+        Cursor = Cursors.Arrow;
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)
@@ -402,6 +491,42 @@ public sealed class TimelineControl : FrameworkElement
         }
 
         return 600.0;
+    }
+
+    private string FormatSpeaker(string speakerId)
+    {
+        if (SpeakerLabels is not null &&
+            SpeakerLabels.TryGetValue(speakerId, out string? label) &&
+            !string.IsNullOrWhiteSpace(label))
+        {
+            return $"{speakerId} ({label})";
+        }
+
+        return speakerId;
+    }
+
+    private static DrawingBrush CreateOverlapHatchBrush()
+    {
+        var group = new DrawingGroup();
+        group.Children.Add(new GeometryDrawing(
+            CreateBrush("#F9C74F", 0.22),
+            null,
+            new RectangleGeometry(new Rect(0, 0, 8, 8))));
+
+        var hatchPen = new Pen(CreateBrush("#F9C74F", 0.9), 1.4);
+        hatchPen.Freeze();
+        group.Children.Add(new GeometryDrawing(null, hatchPen, new LineGeometry(new Point(0, 8), new Point(8, 0))));
+        group.Children.Add(new GeometryDrawing(null, hatchPen, new LineGeometry(new Point(-4, 4), new Point(4, -4))));
+        group.Children.Add(new GeometryDrawing(null, hatchPen, new LineGeometry(new Point(4, 12), new Point(12, 4))));
+
+        var brush = new DrawingBrush(group)
+        {
+            TileMode = TileMode.Tile,
+            Viewport = new Rect(0, 0, 8, 8),
+            ViewportUnits = BrushMappingMode.Absolute,
+        };
+        brush.Freeze();
+        return brush;
     }
 
     private static SolidColorBrush CreateBrush(string hex, double opacity = 1.0)

@@ -45,8 +45,15 @@
           <TextBlock Grid.Row="3" Grid.Column="0" Text="Speaker diarization:" VerticalAlignment="Center" Margin="0,4" />
           <CheckBox Grid.Row="3" Grid.Column="1" IsChecked="{Binding EnableDiarization}" Content="Enable local speaker diarization (sherpa-onnx)" Margin="0,4" />
 
-          <TextBlock Grid.Row="4" Grid.Column="0" Text="Number of speakers:" VerticalAlignment="Center" Margin="0,4" />
-          <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding NumSpeakersText}" ToolTip="Leave empty for automatic estimation" Margin="0,4" Padding="6,4" />
+          <TextBlock Grid.Row="4" Grid.Column="0" Text="Number of speakers:" VerticalAlignment="Top" Margin="0,8,0,4" />
+          <StackPanel Grid.Row="4" Grid.Column="1" Margin="0,4">
+            <TextBox Text="{Binding NumSpeakersText}" ToolTip="Leave empty for automatic estimation" Padding="6,4" />
+            <TextBlock Text="Leave empty for auto-detection. If auto-detection splits one person into extra speakers, enter the exact count (e.g. 2 for an interview) and re-run."
+                       Foreground="#8C96A8"
+                       FontSize="11"
+                       TextWrapping="Wrap"
+                       Margin="0,3,0,0" />
+          </StackPanel>
 
           <TextBlock Grid.Row="5" Grid.Column="0" Text="Clustering threshold:" VerticalAlignment="Center" Margin="0,4" />
           <TextBox Grid.Row="5" Grid.Column="1" Text="{Binding DiarizationThreshold}" Margin="0,4" Padding="6,4" />

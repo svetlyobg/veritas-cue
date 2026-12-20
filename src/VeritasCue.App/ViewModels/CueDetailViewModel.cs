@@ -10,6 +10,8 @@ public sealed record EvidenceDisplayItem(string? SegmentId, string? Quote, strin
 
 public sealed partial class CueDetailViewModel : ObservableObject
 {
+    private IReadOnlyDictionary<string, string?> _speakerLabels = new Dictionary<string, string?>(StringComparer.Ordinal);
+
     [ObservableProperty]
     private Cue? _selectedCue;
 
@@ -28,7 +30,21 @@ public sealed partial class CueDetailViewModel : ObservableObject
     public ObservableCollection<EvidenceDisplayItem> EvidenceItems { get; } = [];
     public ObservableCollection<string> RelatedCueIds { get; } = [];
 
+    public void SetSpeakerLabels(IReadOnlyDictionary<string, string?> speakerLabels)
+    {
+        _speakerLabels = speakerLabels;
+        if (SelectedCue is not null)
+        {
+            RefreshDisplay(SelectedCue);
+        }
+    }
+
     partial void OnSelectedCueChanged(Cue? value)
+    {
+        RefreshDisplay(value);
+    }
+
+    private void RefreshDisplay(Cue? value)
     {
         EvidenceItems.Clear();
         RelatedCueIds.Clear();
@@ -45,7 +61,15 @@ public sealed partial class CueDetailViewModel : ObservableObject
         HeaderTitle = value.Title;
         CategoryColorHex = CueCategoryToBrushConverter.GetHex(value.Category);
         string timeSpan = $"{SecondsToTimestampConverter.Format(value.StartSec)}–{SecondsToTimestampConverter.Format(value.EndSec)}";
-        string speakerPart = !string.IsNullOrWhiteSpace(value.Speaker) ? $" · Speaker {value.Speaker}" : string.Empty;
+        string speakerPart = string.Empty;
+        if (!string.IsNullOrWhiteSpace(value.Speaker))
+        {
+            string formatted = _speakerLabels.TryGetValue(value.Speaker, out string? lbl) && !string.IsNullOrWhiteSpace(lbl)
+                ? $"{value.Speaker} ({lbl})"
+                : value.Speaker;
+            speakerPart = $" · Speaker {formatted}";
+        }
+
         MetaSummary = FormattableString.Invariant(
             $"{value.Category} · {value.Severity} · conf {value.Confidence:0.00} · [{timeSpan}] · {value.Source}{speakerPart}");
         Explanation = value.Explanation;

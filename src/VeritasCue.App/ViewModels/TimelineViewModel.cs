@@ -30,6 +30,9 @@ public sealed partial class TimelineViewModel : ObservableObject
     private IReadOnlyDictionary<string, string> _speakerColors = new Dictionary<string, string>();
 
     [ObservableProperty]
+    private IReadOnlyDictionary<string, string?> _speakerLabels = new Dictionary<string, string?>();
+
+    [ObservableProperty]
     private Cue? _selectedCue;
 
     public void LoadFromReport(AnalysisReport report, IReadOnlyDictionary<string, string> speakerColors)
@@ -42,6 +45,14 @@ public sealed partial class TimelineViewModel : ObservableObject
         Cues = report.Cues;
         SpeakerTurns = report.Diarization?.Turns ?? [];
         SpeakerColors = speakerColors;
+        SpeakerLabels = report.Diarization?.Speakers
+            .ToDictionary(s => s.Id, s => s.Label, StringComparer.Ordinal)
+            ?? new Dictionary<string, string?>(StringComparer.Ordinal);
         SelectedCue = report.Cues.Count > 0 ? report.Cues[0] : null;
+    }
+
+    public void UpdateSpeakerLabels(IReadOnlyDictionary<string, string?> labels)
+    {
+        SpeakerLabels = new Dictionary<string, string?>(labels, StringComparer.Ordinal);
     }
 }
