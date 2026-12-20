@@ -137,6 +137,47 @@ public sealed class ReportExportersTests
         }
     }
 
+    [Fact]
+    public void MarkdownReportExporter_ShowsInterruptionCountsAndLabelsInSpeakersTable()
+    {
+        AnalysisReport baseReport = BuildEnglishFixture();
+        DiarizationResult dia = baseReport.Diarization! with
+        {
+            Turns =
+            [
+                new SpeakerTurn("S1", 0.0, 5.0),
+                new SpeakerTurn("S2", 4.4, 8.0), // S2 interrupts S1 (0.6 s overlap)
+                new SpeakerTurn("S1", 7.5, 11.0), // S1 interrupts S2 (0.5 s overlap)
+            ],
+        };
+        AnalysisReport report = baseReport with { Diarization = dia };
+
+        var exporter = new MarkdownReportExporter();
+        string rendered = exporter.Render(report);
+
+        rendered.Should().Contain("| Speaker | Label | Speech % | Turns | Interruptions | F0 Median | Role |");
+        rendered.Should().Contain("Interruptions by speaker pair (overlap ≥ 0.3 s at turn start):");
+        rendered.Should().Contain("S1 (Lead) → S2 (Host) (1)");
+        rendered.Should().Contain("S2 (Host) → S1 (Lead) (1)");
+    }
+
+    [Fact]
+    public void FilteredTranscriptExporter_RendersOnlyFilteredSegmentsWithLabelsAndDisclaimer()
+    {
+        AnalysisReport report = BuildEnglishFixture();
+        List<TranscriptSegment> onlyS1 = report.Transcript.Segments
+            .Where(s => s.Speaker == "S1")
+            .ToList();
+
+        string md = FilteredTranscriptExporter.Render(report, onlyS1, "Speakers: S1 (Lead) · Cues: All segments");
+
+        md.Should().Contain("# Filtered Transcript: Quarterly Review Q&A");
+        md.Should().Contain("- **Segments:** 2 / 3");
+        md.Should().Contain(report.Disclaimer);
+        md.Should().Contain("**S1 (Lead, subject):**");
+        md.Should().NotContain("**S2 (Host):**");
+    }
+
     private static async Task AssertMatchesGoldenAsync(string fileName, string actual)
     {
         string goldenPath = Path.Combine(AppContext.BaseDirectory, "Golden", fileName);

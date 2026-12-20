@@ -341,6 +341,27 @@ public sealed class LlmUnitTests
         windows[1].ContextSegments.Should().HaveCount(2);
     }
 
+    [Fact]
+    public void TranscriptWindowBuilder_OverlapSegment_IncludesOverlapMarker()
+    {
+        var trn = new Transcript(
+            VeritasJson.SchemaVersion,
+            LanguageCode.En,
+            new Dictionary<LanguageCode, double> { [LanguageCode.En] = 1.0 },
+            false,
+            "test",
+            [
+                new TranscriptSegment("s0001", 1.0, 3.0, "Clean line.", LanguageCode.En, 0.95f, 0.01f, [], "S1", Overlap: false),
+                new TranscriptSegment("s0002", 3.0, 5.5, "Simultaneous speech.", LanguageCode.En, 0.92f, 0.01f, [], "S2", Overlap: true),
+            ]);
+
+        IReadOnlyList<TranscriptWindow> windows = TranscriptWindowBuilder.BuildWindows(trn);
+        string msg = TranscriptWindowBuilder.FormatPassAUserMessage(windows[0], LanguageMode.En, LanguageCode.En, "S2", ["S1", "S2"]);
+
+        msg.Should().Contain("[s0001] [1.0-3.0s] [S1] [en] Clean line.");
+        msg.Should().Contain("[s0002] [3.0-5.5s] [S2] [en] [overlap] Simultaneous speech.");
+    }
+
     private static Transcript BuildSampleBgTranscript()
     {
         return new Transcript(

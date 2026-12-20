@@ -19,12 +19,12 @@
 
 ## Speakers
 
-Analyzed subject: **S1** (overlapping speech: 2.1 s) — *subject selection was close (< 5% margin); verify speaker assignment*.
+Analyzed subject: **S1 (Lead)** (overlapping speech: 2.1 s) — *subject selection was close (< 5% margin); verify speaker assignment*.
 
-| Speaker | Label | Speech % | Turns | F0 Median | Role |
-|---------|-------|---------:|------:|----------:|------|
-| S1 | Lead | 51.0% | 6 | 134.2 Hz | **Subject** |
-| S2 | Host | 49.0% | 6 | 198.0 Hz | — |
+| Speaker | Label | Speech % | Turns | Interruptions | F0 Median | Role |
+|---------|-------|---------:|------:|--------------:|----------:|------|
+| S1 | Lead | 51.0% | 6 | 0 | 134.2 Hz | **Subject** |
+| S2 | Host | 49.0% | 6 | 0 | 198.0 Hz | — |
 
 ## Cue Summary
 
@@ -39,7 +39,7 @@ Analyzed subject: **S1** (overlapping speech: 2.1 s) — *subject selection was 
 
 ### [00:44.5–00:45.8] Pause (low, conf 0.55)
 
-**Unusually long pause** (`c0001`, source: `acoustic`, speaker: `S1`, related: `c0002`, `c0003`)
+**Unusually long pause** (`c0001`, source: `acoustic`, speaker: `S1 (Lead)`, related: `c0002`, `c0003`)
 
 1.3 s pause before answer; baseline p95 is 0.75 s.
 
@@ -47,7 +47,7 @@ Analyzed subject: **S1** (overlapping speech: 2.1 s) — *subject selection was 
 
 ### [00:45.8–00:51.0] Hedging (low, conf 0.74)
 
-**Hedging qualifier** (`c0002`, source: `llm`, speaker: `S1`, related: `c0001`, `c0003`)
+**Hedging qualifier** (`c0002`, source: `llm`, speaker: `S1 (Lead)`, related: `c0001`, `c0003`)
 
 The phrase 'As far as I recall' qualifies certainty about the timeline.
 
@@ -55,7 +55,7 @@ The phrase 'As far as I recall' qualifies certainty about the timeline.
 
 ### [00:45.8–00:51.0] Contradiction (high, conf 0.86)
 
-**Temporal inconsistency on release date** (`c0003`, source: `llm`, speaker: `S1`, related: `c0001`, `c0002`)
+**Temporal inconsistency on release date** (`c0003`, source: `llm`, speaker: `S1 (Lead)`, related: `c0001`, `c0002`)
 
 First stated the release shipped on Monday morning, later stated the launch was postponed until Wednesday.
 

@@ -220,7 +220,7 @@ public sealed class SpeakerDiarizer : ISpeakerDiarizer
         return _toolLocator.TryFindModel(configuredPath);
     }
 
-    private static float[] ReadWav16kMono(string wavPath)
+    internal static float[] ReadWav16kMono(string wavPath)
     {
         using FileStream fs = File.OpenRead(wavPath);
         using var br = new BinaryReader(fs);

@@ -16,7 +16,8 @@ public sealed record StageHashContext(
     string? SegmentationModelName = null,
     long? SegmentationModelSizeBytes = null,
     string? EmbeddingModelName = null,
-    long? EmbeddingModelSizeBytes = null);
+    long? EmbeddingModelSizeBytes = null,
+    string? SpeakerEditsHash = null);
 
 public sealed class JobStore
 {
@@ -121,6 +122,7 @@ public sealed class JobStore
                 ComputeSha256Hex(string.Join('|',
                     "acoustics",
                     ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx),
+                    $"edits={ctx.SpeakerEditsHash ?? "none"}",
                     $"subject={settings.SubjectSpeaker ?? "auto"}",
                     $"baseline={settings.BaselineSec.ToString("R", CultureInfo.InvariantCulture)}",
                     $"ranges={FormatRanges(settings.SubjectRanges)}",
@@ -135,6 +137,7 @@ public sealed class JobStore
                     "vision",
                     $"enabled={settings.EnableVision}",
                     ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx),
+                    $"edits={ctx.SpeakerEditsHash ?? "none"}",
                     $"subject={settings.SubjectSpeaker ?? "auto"}",
                     $"baseline={settings.BaselineSec.ToString("R", CultureInfo.InvariantCulture)}",
                     $"ranges={FormatRanges(settings.SubjectRanges)}",
@@ -146,6 +149,7 @@ public sealed class JobStore
                 ComputeSha256Hex(string.Join('|',
                     "linguistics",
                     $"transcript={ctx.TranscriptHash ?? ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx)}",
+                    $"edits={ctx.SpeakerEditsHash ?? "none"}",
                     $"subject={settings.SubjectSpeaker ?? "auto"}",
                     $"enabled={settings.EnableLlm}",
                     $"llm={FormatLlm(settings.Llm)}",

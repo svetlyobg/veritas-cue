@@ -12,6 +12,8 @@ interviewers or other participants. Report cues ONLY on the SUBJECT's lines. Use
 speakers' lines to understand which question is being answered: "evasive" and
 "deflection" require a question from another speaker (or a restated question) right
 before the subject's answer.
+Lines marked [overlap] contain simultaneous speech; their text may be incomplete.
+Never report evasive or deflection on [overlap] lines.
 Lines marked CONTEXT are for understanding only; never report cues on them.
 The transcript comes from automatic speech recognition and may contain recognition
 errors, missing punctuation and wrong word boundaries. Never treat a likely

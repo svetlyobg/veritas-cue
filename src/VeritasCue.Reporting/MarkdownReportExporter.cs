@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using VeritasCue.Core.Abstractions;
+using VeritasCue.Core.Diarization;
 using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Pipeline;
@@ -120,7 +121,12 @@ public sealed class MarkdownReportExporter : IReportExporter
         }
 
         double totalSpeech = dia.Speakers.Sum(s => s.TotalSpeechSec);
-        sb.Append("Analyzed subject: **").Append(dia.SubjectSpeaker).Append("**");
+        Dictionary<string, string?> labelMap = dia.Speakers.ToDictionary(s => s.Id, s => s.Label, StringComparer.Ordinal);
+        IReadOnlyList<SpeakerInterruptionPair> interruptionPairs = InterruptionCounter.CountPairs(dia.Turns);
+        IReadOnlyDictionary<string, int> interruptionsMade = InterruptionCounter.CountMadeBySpeaker(dia.Turns);
+
+        string subjectDisplay = FormatSpeakerDisplay(dia.SubjectSpeaker, labelMap);
+        sb.Append("Analyzed subject: **").Append(subjectDisplay).Append("**");
         if (dia.OverlapSec > 0)
         {
             sb.Append(" (overlapping speech: ").Append(dia.OverlapSec.ToString("0.0", Inv)).Append(" s)");
@@ -133,13 +139,14 @@ public sealed class MarkdownReportExporter : IReportExporter
 
         sb.Append(".\n\n");
 
-        sb.Append("| Speaker | Label | Speech % | Turns | F0 Median | Role |\n");
-        sb.Append("|---------|-------|---------:|------:|----------:|------|\n");
+        sb.Append("| Speaker | Label | Speech % | Turns | Interruptions | F0 Median | Role |\n");
+        sb.Append("|---------|-------|---------:|------:|--------------:|----------:|------|\n");
 
         foreach (SpeakerInfo spk in dia.Speakers)
         {
             double pct = totalSpeech > 0 ? (spk.TotalSpeechSec / totalSpeech) * 100.0 : 0.0;
             string label = string.IsNullOrWhiteSpace(spk.Label) ? "—" : EscapePipe(spk.Label);
+            int interruptCount = interruptionsMade.GetValueOrDefault(spk.Id);
             string f0 = spk.F0MedianHz.HasValue ? $"{spk.F0MedianHz.Value.ToString("0.0", Inv)} Hz" : "n/a";
             string role = string.Equals(spk.Id, dia.SubjectSpeaker, StringComparison.Ordinal) ? "**Subject**" : "—";
 
@@ -147,9 +154,18 @@ public sealed class MarkdownReportExporter : IReportExporter
                 .Append(" | ").Append(label)
                 .Append(" | ").Append(pct.ToString("0.0", Inv)).Append('%')
                 .Append(" | ").Append(spk.TurnCount.ToString(Inv))
+                .Append(" | ").Append(interruptCount.ToString(Inv))
                 .Append(" | ").Append(f0)
                 .Append(" | ").Append(role)
                 .Append(" |\n");
+        }
+
+        if (interruptionPairs.Count > 0)
+        {
+            sb.Append("\nInterruptions by speaker pair (overlap ≥ 0.3 s at turn start): ");
+            sb.Append(string.Join(", ", interruptionPairs.Select(p =>
+                $"{FormatSpeakerDisplay(p.Interrupter, labelMap)} → {FormatSpeakerDisplay(p.Interrupted, labelMap)} ({p.Count.ToString(Inv)})")));
+            sb.Append(".\n");
         }
 
         sb.Append('\n');
@@ -209,6 +225,10 @@ public sealed class MarkdownReportExporter : IReportExporter
             return;
         }
 
+        Dictionary<string, string?> speakerLabels = report.Diarization?.Speakers
+            .ToDictionary(s => s.Id, s => s.Label, StringComparer.Ordinal)
+            ?? new Dictionary<string, string?>(StringComparer.Ordinal);
+
         foreach (Cue cue in report.Cues)
         {
             string sev = cue.Severity.ToString().ToLowerInvariant();
@@ -220,7 +240,7 @@ public sealed class MarkdownReportExporter : IReportExporter
                 .Append(cue.Source.ToString().ToLowerInvariant()).Append('`');
             if (!string.IsNullOrWhiteSpace(cue.Speaker))
             {
-                sb.Append(", speaker: `").Append(cue.Speaker).Append('`');
+                sb.Append(", speaker: `").Append(FormatSpeakerDisplay(cue.Speaker, speakerLabels)).Append('`');
             }
 
             if (cue.RelatedCueIds.Count > 0)
@@ -485,6 +505,16 @@ public sealed class MarkdownReportExporter : IReportExporter
         int seconds = remTenths / 10;
         int tenths = remTenths % 10;
         return string.Create(Inv, $"{minutes:00}:{seconds:00}.{tenths:0}");
+    }
+
+    private static string FormatSpeakerDisplay(string speakerId, IReadOnlyDictionary<string, string?> labels)
+    {
+        if (labels.TryGetValue(speakerId, out string? label) && !string.IsNullOrWhiteSpace(label))
+        {
+            return $"{speakerId} ({label})";
+        }
+
+        return speakerId;
     }
 
     private static string EscapePipe(string text)

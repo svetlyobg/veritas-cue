@@ -53,6 +53,15 @@ public interface ISpeakerDiarizer
         CancellationToken cancellationToken = default);
 }
 
+public interface ISpeakerDissolver
+{
+    Task<DissolveProposal> ComputeDissolveAsync(
+        string rawWavPath,
+        DiarizationResult diarization,
+        string sourceSpeakerId,
+        CancellationToken cancellationToken = default);
+}
+
 public interface IAcousticAnalyzer
 {
     Task<AcousticAnalysis> AnalyzeAsync(

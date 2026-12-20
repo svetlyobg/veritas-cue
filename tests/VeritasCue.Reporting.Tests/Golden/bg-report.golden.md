@@ -20,10 +20,10 @@
 
 Analyzed subject: **S2** (overlapping speech: 0.6 s).
 
-| Speaker | Label | Speech % | Turns | F0 Median | Role |
-|---------|-------|---------:|------:|----------:|------|
-| S1 | Интервюиращ | 29.7% | 4 | 118.4 Hz | — |
-| S2 | — | 70.3% | 5 | 162.8 Hz | **Subject** |
+| Speaker | Label | Speech % | Turns | Interruptions | F0 Median | Role |
+|---------|-------|---------:|------:|--------------:|----------:|------|
+| S1 | Интервюиращ | 29.7% | 4 | 0 | 118.4 Hz | — |
+| S2 | — | 70.3% | 5 | 0 | 162.8 Hz | **Subject** |
 
 ## Cue Summary
 

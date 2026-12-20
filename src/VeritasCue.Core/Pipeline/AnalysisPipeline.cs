@@ -1,4 +1,5 @@
 using VeritasCue.Core.Abstractions;
+using VeritasCue.Core.Diarization;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
@@ -71,6 +72,7 @@ public sealed class AnalysisPipeline
     public const string DenoisedWavArtifact = "audio-denoised.wav";
     public const string TranscriptArtifact = "transcript.json";
     public const string SpeakersArtifact = "speakers.json";
+    public const string SpeakerEditsArtifact = "speaker-edits.json";
     public const string AttributedTranscriptArtifact = "transcript.attributed.json";
     public const string AcousticsArtifact = "acoustics.json";
     public const string LinguisticsArtifact = "linguistics.json";
@@ -165,7 +167,8 @@ public sealed class AnalysisPipeline
             cancellationToken).ConfigureAwait(false);
 
         string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
-        StageHashContext hashContext = BuildHashContext(settings);
+        string speakerEditsHash = await ComputeSpeakerEditsHashAsync(ac.JobId, cancellationToken).ConfigureAwait(false);
+        StageHashContext hashContext = BuildHashContext(settings, speakerEditsHash);
         string linguisticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, settings, hashContext);
         string fusionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, settings, hashContext);
 
@@ -407,7 +410,8 @@ public sealed class AnalysisPipeline
             cancellationToken).ConfigureAwait(false);
 
         string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
-        StageHashContext hashContext = BuildHashContext(settings);
+        string speakerEditsHash = await ComputeSpeakerEditsHashAsync(dia.JobId, cancellationToken).ConfigureAwait(false);
+        StageHashContext hashContext = BuildHashContext(settings, speakerEditsHash);
         string acousticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, settings, hashContext);
 
         var stages = new Dictionary<PipelineStage, StageRecord>();
@@ -632,9 +636,37 @@ public sealed class AnalysisPipeline
             }
             else
             {
-                // Apply SubjectSpeaker override without invalidating Stage 3b (SPEC §1.3).
-                diarization = ApplySubjectOverride(diarization, settings.SubjectSpeaker);
                 progress?.Report(new PipelineProgress(PipelineStage.Diarize, 4, stageCount, 1.0, "Resumed speaker diarization."));
+            }
+
+            // Re-apply ordered speaker-edits.json on top of base speakers.json and regenerate transcript.attributed.json (M7.1 item 8)
+            SpeakerEditLog? editLog = await _jobStore.ReadArtifactAsync(
+                trn.JobId,
+                SpeakerEditsArtifact,
+                VeritasJson.Context.SpeakerEditLog,
+                cancellationToken).ConfigureAwait(false);
+
+            if (editLog is { Edits.Count: > 0 } || !string.IsNullOrWhiteSpace(settings.SubjectSpeaker))
+            {
+                SpeakerEditApplyResult applied = SpeakerEditApplier.Apply(
+                    trn.Transcript,
+                    diarization,
+                    editLog?.Edits,
+                    settings.SubjectSpeaker);
+
+                diarization = applied.Diarization;
+                attributed = applied.AttributedTranscript;
+
+                await _jobStore.WriteArtifactAsync(
+                    trn.JobId,
+                    AttributedTranscriptArtifact,
+                    attributed,
+                    VeritasJson.Context.Transcript,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else if (canResumeDiarize)
+            {
+                diarization = ApplySubjectOverride(diarization, settings.SubjectSpeaker);
             }
 
             string speakersPath = Path.Combine(trn.JobDirectory, SpeakersArtifact);
@@ -902,7 +934,66 @@ public sealed class AnalysisPipeline
         }
     }
 
-    private StageHashContext BuildHashContext(AnalysisSettings settings)
+    public string? TryGetJobId(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JobStore.ComputeJobId(ComputeSourceIdentity(input));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<SpeakerEditLog> LoadSpeakerEditsAsync(string jobId, CancellationToken cancellationToken = default)
+    {
+        SpeakerEditLog? log = await _jobStore.ReadArtifactAsync(
+            jobId,
+            SpeakerEditsArtifact,
+            VeritasJson.Context.SpeakerEditLog,
+            cancellationToken).ConfigureAwait(false);
+        return log ?? new SpeakerEditLog(VeritasJson.SchemaVersion, []);
+    }
+
+    public Task SaveSpeakerEditsAsync(string jobId, SpeakerEditLog log, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        return _jobStore.WriteArtifactAsync(jobId, SpeakerEditsArtifact, log, VeritasJson.Context.SpeakerEditLog, cancellationToken);
+    }
+
+    public Task<Transcript?> LoadBaseTranscriptAsync(string jobId, CancellationToken cancellationToken = default)
+    {
+        return _jobStore.ReadArtifactAsync(jobId, TranscriptArtifact, VeritasJson.Context.Transcript, cancellationToken);
+    }
+
+    public Task<DiarizationResult?> LoadBaseDiarizationAsync(string jobId, CancellationToken cancellationToken = default)
+    {
+        return _jobStore.ReadArtifactAsync(jobId, SpeakersArtifact, VeritasJson.Context.DiarizationResult, cancellationToken);
+    }
+
+    public Task SaveReportArtifactAsync(string jobId, AnalysisReport report, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        return _jobStore.WriteArtifactAsync(jobId, ReportArtifact, report, VeritasJson.Context.AnalysisReport, cancellationToken);
+    }
+
+    private async Task<string> ComputeSpeakerEditsHashAsync(string jobId, CancellationToken cancellationToken)
+    {
+        SpeakerEditLog? log = await _jobStore.ReadArtifactAsync(
+            jobId,
+            SpeakerEditsArtifact,
+            VeritasJson.Context.SpeakerEditLog,
+            cancellationToken).ConfigureAwait(false);
+        return SpeakerEditApplier.ComputeStructuralEditsHash(log?.Edits);
+    }
+
+    private StageHashContext BuildHashContext(AnalysisSettings settings, string? speakerEditsHash = null)
     {
         long? whisperSize = TryGetWhisperModelSize(settings.WhisperModel);
         long? segSize = TryGetModelSize(DefaultSegmentationModel);
@@ -912,7 +1003,8 @@ public sealed class AnalysisPipeline
             SegmentationModelName: Path.GetFileName(DefaultSegmentationModel),
             SegmentationModelSizeBytes: segSize,
             EmbeddingModelName: Path.GetFileName(DefaultEmbeddingModel),
-            EmbeddingModelSizeBytes: embSize);
+            EmbeddingModelSizeBytes: embSize,
+            SpeakerEditsHash: speakerEditsHash);
     }
 
     private long? TryGetModelSize(string relativeModelPath)

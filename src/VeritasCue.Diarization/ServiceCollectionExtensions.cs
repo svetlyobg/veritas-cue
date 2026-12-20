@@ -16,6 +16,7 @@ public static class ServiceCollectionExtensions
         }
 
         services.AddSingleton<ISpeakerDiarizer, SpeakerDiarizer>();
+        services.AddSingleton<ISpeakerDissolver, SpeakerDissolver>();
         return services;
     }
 }

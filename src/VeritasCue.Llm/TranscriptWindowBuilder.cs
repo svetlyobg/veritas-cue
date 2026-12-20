@@ -175,8 +175,9 @@ public static class TranscriptWindowBuilder
     {
         string spk = string.IsNullOrWhiteSpace(seg.Speaker) ? defaultSpeaker : seg.Speaker;
         string lang = seg.Language.ToString().ToLowerInvariant();
+        string overlapTag = seg.Overlap ? " [overlap]" : string.Empty;
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"[{seg.Id}] [{seg.StartSec:0.0}-{seg.EndSec:0.0}s] [{spk}] [{lang}] {seg.Text}");
+            $"[{seg.Id}] [{seg.StartSec:0.0}-{seg.EndSec:0.0}s] [{spk}] [{lang}]{overlapTag} {seg.Text}");
     }
 }
