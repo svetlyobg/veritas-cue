@@ -14,6 +14,7 @@ public sealed class ValidatorDropStats
     public int BannedWord { get; set; }
     public int UnknownSegmentId { get; set; }
     public int NonSubjectSpeaker { get; set; }
+    public int Overlap { get; set; }
     public int HallucinatedQuote { get; set; }
     public int Duplicate { get; set; }
     public int OverWindowCap { get; set; }
@@ -21,7 +22,7 @@ public sealed class ValidatorDropStats
 
     public int TotalDropped =>
         InvalidShape + BelowConfidence + BannedWord + UnknownSegmentId +
-        NonSubjectSpeaker + HallucinatedQuote + Duplicate + OverWindowCap;
+        NonSubjectSpeaker + Overlap + HallucinatedQuote + Duplicate + OverWindowCap;
 
     public void MergeFrom(ValidatorDropStats other)
     {
@@ -30,6 +31,7 @@ public sealed class ValidatorDropStats
         BannedWord += other.BannedWord;
         UnknownSegmentId += other.UnknownSegmentId;
         NonSubjectSpeaker += other.NonSubjectSpeaker;
+        Overlap += other.Overlap;
         HallucinatedQuote += other.HallucinatedQuote;
         Duplicate += other.Duplicate;
         OverWindowCap += other.OverWindowCap;
@@ -39,7 +41,7 @@ public sealed class ValidatorDropStats
     public override string ToString()
     {
         return FormattableString.Invariant(
-            $"total={TotalDropped} (hallucinatedQuote={HallucinatedQuote}, belowConf={BelowConfidence}, unknownSeg={UnknownSegmentId}, nonSubject={NonSubjectSpeaker}, bannedWord={BannedWord}, duplicate={Duplicate}, overCap={OverWindowCap}, invalidShape={InvalidShape}, invalidJson={InvalidJsonResponses})");
+            $"total={TotalDropped} (hallucinatedQuote={HallucinatedQuote}, belowConf={BelowConfidence}, unknownSeg={UnknownSegmentId}, nonSubject={NonSubjectSpeaker}, overlap={Overlap}, bannedWord={BannedWord}, duplicate={Duplicate}, overCap={OverWindowCap}, invalidShape={InvalidShape}, invalidJson={InvalidJsonResponses})");
     }
 }
 
@@ -187,6 +189,19 @@ public static partial class LlmResponseValidator
                     referenced.All(s => s.Speaker is not null && !string.Equals(s.Speaker, subjectSpeaker, StringComparison.Ordinal)))
                 {
                     stats.NonSubjectSpeaker++;
+                    dropped++;
+                    continue;
+                }
+
+                // Rule 8: drop evasive/deflection cues when all referenced segments are overlapping speech
+                if ((category == CueCategory.Evasive || category == CueCategory.Deflection) &&
+                    referenced.All(s => s.Overlap))
+                {
+                    string msg = FormattableString.Invariant(
+                        $"Dropped LLM cue ({category}) reason=overlap because all referenced segments have Overlap=true.");
+                    Debug.WriteLine(msg);
+                    warnLog?.Invoke(msg);
+                    stats.Overlap++;
                     dropped++;
                     continue;
                 }

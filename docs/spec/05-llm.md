@@ -23,8 +23,6 @@ interviewers or other participants. Report cues ONLY on the SUBJECT's lines. Use
 speakers' lines to understand which question is being answered: "evasive" and
 "deflection" require a question from another speaker (or a restated question) right
 before the subject's answer.
-Lines marked [overlap] contain simultaneous speech; their text may be incomplete.
-Never report evasive or deflection on [overlap] lines.
 Lines marked CONTEXT are for understanding only; never report cues on them.
 The transcript comes from automatic speech recognition and may contain recognition
 errors, missing punctuation and wrong word boundaries. Never treat a likely
@@ -126,6 +124,7 @@ Return JSON per schema. An empty list is common and correct.
 5. If the explanation contains banned words (`lie|lying|deceptive|dishonest|guilty|лъж|измам|виновен`), **drop the cue and log a warning** (it signals the model ignored the rules).
 6. Map time: `StartSec/EndSec` = min/max of referenced segments, narrowed to word timestamps of the quote when found.
 7. Contradictions: create one `Cue` (category `Contradiction`) at claim B's time, `RelatedCueIds`/evidence pointing to both segments with both quotes.
+8. Overlap guard: drop `evasive` and `deflection` cues whose referenced segments are all marked `Overlap = true` (simultaneous speech may omit part of the answer) and log reason `"overlap"`. (Transcript lines still carry `[overlap]` as informational context; this rule is enforced in code rather than in the §5.1 prompt to avoid hurting recall on clean lines.)
 
 ### 5.6 Recommended local models
 Configurable. The maintainer's hardware limits local models to ≤ ~9B. M6 evaluates the models already installed: `qwen3.5:9b`, `qwen3:8b`, `qwen3.5:4b` (default chosen by best precision with recall ≥ 0.4; record in DECISIONS.md). Qwen3/3.5 are hybrid-thinking models: `OllamaClient` MUST send `"think": false` with `/api/chat` (thinking output breaks JSON-schema parsing and wastes time); make it an `LlmOptions.Think` setting, default false. `num_ctx` default 8192 (lower to 4096 if the model does not fit in VRAM); temperature 0; `keep_alive` "10m". Expect weak Bulgarian at ≤ 9B: precision matters more than recall, so if no model reaches precision ≥ 0.6 on bg, ship with LLM cues disabled by default for bg and lexicon-only hedging. Larger/cloud models remain configurable; a cloud provider requires the per-job consent dialog (§6.7) because transcripts may be private.

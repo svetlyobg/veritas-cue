@@ -362,6 +362,71 @@ public sealed class LlmUnitTests
         msg.Should().Contain("[s0002] [3.0-5.5s] [S2] [en] [overlap] Simultaneous speech.");
     }
 
+    [Fact]
+    public void LlmResponseValidator_DropsEvasiveAndDeflectionOnOverlapSegments_KeepsHedgingAndNonOverlap()
+    {
+        var segments = new List<TranscriptSegment>
+        {
+            new("s0001", 0.0, 3.0, "Did you authorize the transfer?", LanguageCode.En, 0.95f, 0.01f, [], "S1", Overlap: false),
+            new("s0002", 2.6, 7.0, "That is another topic, I guess sort of maybe, why are you asking me?", LanguageCode.En, 0.92f, 0.01f, [], "S2", Overlap: true),
+            new("s0003", 7.2, 10.0, "Let us move on to another subject.", LanguageCode.En, 0.94f, 0.01f, [], "S2", Overlap: false),
+        };
+
+        string rawJson = """
+            {
+              "cues": [
+                {
+                  "category": "evasive",
+                  "segmentIds": ["s0002"],
+                  "quote": "That is another topic",
+                  "explanation": "Avoids answering the direct question.",
+                  "confidence": 0.85,
+                  "severity": "medium"
+                },
+                {
+                  "category": "deflection",
+                  "segmentIds": ["s0002"],
+                  "quote": "why are you asking me?",
+                  "explanation": "Counters the question with a question.",
+                  "confidence": 0.82,
+                  "severity": "medium"
+                },
+                {
+                  "category": "hedging",
+                  "segmentIds": ["s0002"],
+                  "quote": "I guess sort of maybe",
+                  "explanation": "Stacked qualifiers reduce commitment.",
+                  "confidence": 0.80,
+                  "severity": "low"
+                },
+                {
+                  "category": "evasive",
+                  "segmentIds": ["s0002", "s0003"],
+                  "quote": "Let us move on to another subject",
+                  "explanation": "Non-answer continues into a clean segment.",
+                  "confidence": 0.78,
+                  "severity": "low"
+                }
+              ]
+            }
+            """;
+
+        var warnings = new List<string>();
+        ValidationOutcome<Cue> outcome = LlmResponseValidator.ValidatePassA(
+            rawJson,
+            segments,
+            new Thresholds(),
+            subjectSpeaker: "S2",
+            warnLog: warnings.Add);
+
+        outcome.IsValidJson.Should().BeTrue();
+        outcome.DroppedCount.Should().Be(2);
+        outcome.DropStats!.Overlap.Should().Be(2);
+        warnings.Should().HaveCount(2);
+        warnings.Should().OnlyContain(w => w.Contains("overlap", StringComparison.OrdinalIgnoreCase));
+        outcome.Items.Select(c => c.Category).Should().Equal(CueCategory.Hedging, CueCategory.Evasive);
+    }
+
     private static Transcript BuildSampleBgTranscript()
     {
         return new Transcript(

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "en",
+  "languageShare": {
+    "en": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 4.4,
+      "text": "Why were the server access logs missing for Tuesday night?",
+      "language": "en",
+      "avgProbability": 0.96,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 3.8,
+      "endSec": 9.2,
+      "text": "What about your own department? Why are you suddenly grilling me instead of checking their backups?",
+      "language": "en",
+      "avgProbability": 0.91,
+      "noSpeechProbability": 0.02,
+      "words": [],
+      "speaker": "S2",
+      "overlap": true
+    }
+  ]
+}

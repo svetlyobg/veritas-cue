@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "en",
+  "languageShare": {
+    "en": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 4.6,
+      "text": "Did you personally approve the revised vendor invoice on Friday?",
+      "language": "en",
+      "avgProbability": 0.96,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 4.0,
+      "endSec": 9.8,
+      "text": "That is not important right now, I cannot comment on internal reviews, that is a separate matter.",
+      "language": "en",
+      "avgProbability": 0.91,
+      "noSpeechProbability": 0.02,
+      "words": [],
+      "speaker": "S2",
+      "overlap": true
+    }
+  ]
+}
