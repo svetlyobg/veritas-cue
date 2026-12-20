@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "en",
+  "languageShare": {
+    "en": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 3.0,
+      "text": "When did you send the summary to accounting?",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 4.0,
+      "endSec": 8.0,
+      "text": "I sent the summary to accounting on Friday at three PM.",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    },
+    {
+      "id": "s0003",
+      "startSec": 70.0,
+      "endSec": 73.0,
+      "text": "Confirm when accounting received the summary.",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0004",
+      "startSec": 74.0,
+      "endSec": 79.0,
+      "text": "Yes, I emailed it to accounting at fifteen hundred hours on Friday.",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

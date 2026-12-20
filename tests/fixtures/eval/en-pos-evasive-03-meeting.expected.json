@@ -1,0 +1,12 @@
+{
+  "language": "en",
+  "subjectSpeaker": "S2",
+  "cues": [
+    {
+      "category": "evasive",
+      "segmentIds": [
+        "s0002"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "en",
+  "languageShare": {
+    "en": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 3.0,
+      "text": "Did you notify the compliance officer?",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 3.4,
+      "endSec": 10.4,
+      "text": "Did I notify the compliance officer? Yes, I sent her the full summary on Monday at nine.",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

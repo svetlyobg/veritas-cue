@@ -1,0 +1,12 @@
+{
+  "language": "bg",
+  "subjectSpeaker": "S2",
+  "cues": [
+    {
+      "category": "hedging",
+      "segmentIds": [
+        "s0002"
+      ]
+    }
+  ]
+}

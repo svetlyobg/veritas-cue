@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "en",
+  "languageShare": {
+    "en": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 4.3,
+      "text": "Why did you cancel the booking without telling anyone?",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 4.7,
+      "endSec": 12.6,
+      "text": "Oh, so now you are interrogating me? What about last month when you forgot to pay the utility bill?",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "en",
+  "languageShare": {
+    "en": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 3.3,
+      "text": "Who approved the overtime hours for July?",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 3.7,
+      "endSec": 10.3,
+      "text": "Sure, happy to clarify: Marcus approved all July overtime sheets on August second.",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "bg",
+  "languageShare": {
+    "bg": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 3.0,
+      "text": "В колко часа пристигнахте в офиса в понеделник?",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 4.0,
+      "endSec": 8.0,
+      "text": "Пристигнах в офиса точно в осем сутринта и веднага отворих пощата.",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    },
+    {
+      "id": "s0003",
+      "startSec": 70.0,
+      "endSec": 73.0,
+      "text": "Какво правихте през сутринта в понеделник?",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0004",
+      "startSec": 74.0,
+      "endSec": 79.0,
+      "text": "В понеделник бях у дома до дванадесет на обяд и влязох в офиса чак в един следобед.",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

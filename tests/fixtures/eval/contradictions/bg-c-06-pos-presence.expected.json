@@ -1,0 +1,13 @@
+{
+  "language": "bg",
+  "subjectSpeaker": "S2",
+  "cues": [
+    {
+      "category": "contradiction",
+      "segmentIds": [
+        "s0002",
+        "s0004"
+      ]
+    }
+  ]
+}

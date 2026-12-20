@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "en",
+  "languageShare": {
+    "en": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 3.8,
+      "text": "What did the contractor say about the roof leak?",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 4.2,
+      "endSec": 11.3,
+      "text": "He told me the flashing around the chimney was loose and he would replace it on Thursday.",
+      "language": "en",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

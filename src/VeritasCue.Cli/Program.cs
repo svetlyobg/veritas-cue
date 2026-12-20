@@ -234,6 +234,14 @@ public static class Program
                 Console.WriteLine($"Language:   {result.Transcript.DetectedLanguage} (code-switching: {result.Transcript.CodeSwitchingDetected})");
                 Console.WriteLine($"Transcript: {result.Transcript.Segments.Count} segments, {wordCount} words");
                 Console.WriteLine($"Acoustics:  SNR {result.Acoustics.SnrDb:0.0} dB, quality=[{string.Join(", ", result.Acoustics.Quality)}], cues={result.Acoustics.Cues.Count}");
+                if (result.Linguistics is not null)
+                {
+                    Console.WriteLine($"Linguistics: model={result.Linguistics.Model}, completed={result.Linguistics.Completed}, quality=[{string.Join(", ", result.Linguistics.Quality)}], claims={result.Linguistics.Claims.Count}, cues={result.Linguistics.Cues.Count}");
+                    if (services.GetService<ILinguisticAnalyzer>() is LinguisticAnalyzer lingImpl)
+                    {
+                        Console.WriteLine($"Validator drops: {lingImpl.LastDropStats}");
+                    }
+                }
                 Console.WriteLine($"Baseline:   [{bl.WindowStartSec:0.0}-{bl.WindowEndSec:0.0}s] speech={bl.SpeechSec:0.0}s fallback={bl.IsFallback} F0={bl.F0MedianHz:0.0}±{bl.F0MadHz:0.0} Hz RMS={bl.RmsMedianDb:0.0}±{bl.RmsMadDb:0.0} dB rate={bl.SyllablesPerSecMedian:0.00} syl/s pauseP95={bl.PauseP95Sec:0.00}s");
                 Console.WriteLine($"JSON:       {result.TranscriptJsonPath}");
                 if (!string.IsNullOrWhiteSpace(result.SpeakersJsonPath))
@@ -509,7 +517,7 @@ public static class Program
                 MaxRetries = 1,
             };
 
-            using var http = new HttpClient();
+            using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
             var client = new OllamaClient(http, evalOpts);
             OllamaHealthStatus health = await client.CheckHealthAsync(cancellationToken).ConfigureAwait(false);
             if (!health.IsReachable || !health.ModelAvailable)
@@ -523,9 +531,12 @@ public static class Program
 
             var catStats = new Dictionary<string, (int Tp, int Fp, int Fn)>(StringComparer.OrdinalIgnoreCase);
             var langStats = new Dictionary<string, (int Tp, int Fp, int Fn)>(StringComparer.OrdinalIgnoreCase);
-            var sw = Stopwatch.StartNew();
+            int passAWindows = 0;
+            var swPassA = Stopwatch.StartNew();
 
-            Console.WriteLine($"Evaluating model '{model}' (think=false, num_ctx={numCtx}) on {transcriptFiles.Length} fixtures...");
+            Console.WriteLine($"Evaluating model '{model}' (think=false, num_ctx={numCtx}) on {transcriptFiles.Length} Pass A fixtures...");
+
+            var jsonOpts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
             foreach (string trnPath in transcriptFiles)
             {
@@ -543,7 +554,7 @@ public static class Program
 
                 ExpectedEvalFile expected = JsonSerializer.Deserialize<ExpectedEvalFile>(
                     await File.ReadAllTextAsync(expectedPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false),
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+                    jsonOpts)!;
 
                 var settings = new AnalysisSettings(
                     LanguageMode: expected.Language.Equals("bg", StringComparison.OrdinalIgnoreCase) ? LanguageMode.Bg : LanguageMode.En,
@@ -556,6 +567,8 @@ public static class Program
                     Llm: evalOpts.ToSnapshot(),
                     Thresholds: new Thresholds(),
                     SubjectSpeaker: expected.SubjectSpeaker);
+
+                passAWindows += Math.Max(1, TranscriptWindowBuilder.BuildWindows(transcript).Count);
 
                 IReadOnlyList<Cue> predicted = await analyzer.RunPassAOnlyAsync(
                     transcript,
@@ -619,12 +632,14 @@ public static class Program
                 }
 
                 Console.WriteLine(FormattableString.Invariant(
-                    $"  {Path.GetFileName(stem),-28} [{expected.Language}] exp={expected.Cues.Count} pred={predicted.Count} TP={fileTp} FP={fileFp} FN={fileFn}"));
+                    $"  {Path.GetFileName(stem),-32} [{expected.Language}] exp={expected.Cues.Count} pred={predicted.Count} TP={fileTp} FP={fileFp} FN={fileFn}"));
             }
 
-            sw.Stop();
+            swPassA.Stop();
+            double passASecPerWin = passAWindows > 0 ? swPassA.Elapsed.TotalSeconds / passAWindows : 0.0;
             Console.WriteLine();
-            Console.WriteLine(FormattableString.Invariant($"Results for {model} (elapsed {sw.Elapsed.TotalSeconds:0.0}s):"));
+            Console.WriteLine(FormattableString.Invariant(
+                $"Pass A results for {model} ({passAWindows} windows, {swPassA.Elapsed.TotalSeconds:0.0}s, {passASecPerWin:0.00} s/window):"));
             Console.WriteLine("Category         TP   FP   FN   Prec    Rec     F1");
             Console.WriteLine("---------------  ---  ---  ---  ------  ------  ------");
             foreach (var kv in catStats.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
@@ -647,6 +662,137 @@ public static class Program
             }
 
             PrintMetricRow("OVERALL", totTp, totFp, totFn);
+
+            // Pass B+C contradiction evaluation (if contradictions/ subdirectory exists)
+            string contraDir = Path.Combine(fixturesDir, "contradictions");
+            if (Directory.Exists(contraDir))
+            {
+                string[] contraFiles = Directory.GetFiles(contraDir, "*.transcript.json")
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+
+                if (contraFiles.Length > 0)
+                {
+                    var contraLangStats = new Dictionary<string, (int Tp, int Fp, int Fn)>(StringComparer.OrdinalIgnoreCase);
+                    int contraWindows = 0;
+                    var swContra = Stopwatch.StartNew();
+
+                    Console.WriteLine();
+                    Console.WriteLine($"Evaluating Pass B+C contradictions on {contraFiles.Length} multi-window fixtures...");
+
+                    foreach (string trnPath in contraFiles)
+                    {
+                        string stem = trnPath[..^".transcript.json".Length];
+                        string expectedPath = stem + ".expected.json";
+                        if (!File.Exists(expectedPath))
+                        {
+                            continue;
+                        }
+
+                        Transcript transcript = JsonSerializer.Deserialize(
+                            await File.ReadAllTextAsync(trnPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false),
+                            VeritasJson.Context.Transcript)!;
+
+                        ExpectedEvalFile expected = JsonSerializer.Deserialize<ExpectedEvalFile>(
+                            await File.ReadAllTextAsync(expectedPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false),
+                            jsonOpts)!;
+
+                        var settings = new AnalysisSettings(
+                            LanguageMode: expected.Language.Equals("bg", StringComparison.OrdinalIgnoreCase) ? LanguageMode.Bg : LanguageMode.En,
+                            WhisperModel: "eval",
+                            Denoise: false,
+                            EnableVision: false,
+                            EnableLlm: true,
+                            BaselineSec: 30.0,
+                            SubjectRanges: null,
+                            Llm: evalOpts.ToSnapshot(),
+                            Thresholds: new Thresholds(),
+                            SubjectSpeaker: expected.SubjectSpeaker);
+
+                        var (claims, predicted, winCount) = await analyzer.RunPassBCOnlyAsync(
+                            transcript,
+                            settings,
+                            expected.SubjectSpeaker,
+                            cancellationToken).ConfigureAwait(false);
+
+                        contraWindows += Math.Max(1, winCount);
+
+                        var matchedExpected = new bool[expected.Cues.Count];
+                        int fileTp = 0;
+                        int fileFp = 0;
+
+                        foreach (Cue pred in predicted)
+                        {
+                            HashSet<string> predSegs = pred.Evidence
+                                .Where(e => !string.IsNullOrWhiteSpace(e.SegmentId))
+                                .Select(e => e.SegmentId!)
+                                .ToHashSet(StringComparer.Ordinal);
+
+                            int matchIdx = -1;
+                            for (int i = 0; i < expected.Cues.Count; i++)
+                            {
+                                if (matchedExpected[i])
+                                {
+                                    continue;
+                                }
+
+                                ExpectedEvalCue exp = expected.Cues[i];
+                                if (exp.SegmentIds.Count == 0 || exp.SegmentIds.All(predSegs.Contains))
+                                {
+                                    matchIdx = i;
+                                    break;
+                                }
+                            }
+
+                            if (matchIdx >= 0)
+                            {
+                                matchedExpected[matchIdx] = true;
+                                fileTp++;
+                                IncrementStat(contraLangStats, expected.Language, tp: 1, fp: 0, fn: 0);
+                            }
+                            else
+                            {
+                                fileFp++;
+                                IncrementStat(contraLangStats, expected.Language, tp: 0, fp: 1, fn: 0);
+                            }
+                        }
+
+                        int fileFn = 0;
+                        for (int i = 0; i < expected.Cues.Count; i++)
+                        {
+                            if (!matchedExpected[i])
+                            {
+                                fileFn++;
+                                IncrementStat(contraLangStats, expected.Language, tp: 0, fp: 0, fn: 1);
+                            }
+                        }
+
+                        Console.WriteLine(FormattableString.Invariant(
+                            $"  {Path.GetFileName(stem),-32} [{expected.Language}] wins={winCount} claims={claims.Count} exp={expected.Cues.Count} pred={predicted.Count} TP={fileTp} FP={fileFp} FN={fileFn}"));
+                    }
+
+                    swContra.Stop();
+                    double contraSecPerWin = contraWindows > 0 ? swContra.Elapsed.TotalSeconds / contraWindows : 0.0;
+                    Console.WriteLine();
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"Pass B+C contradiction results for {model} ({contraWindows} windows, {swContra.Elapsed.TotalSeconds:0.0}s, {contraSecPerWin:0.00} s/window):"));
+                    Console.WriteLine("Contradiction    TP   FP   FN   Prec    Rec     F1");
+                    Console.WriteLine("---------------  ---  ---  ---  ------  ------  ------");
+                    int cTp = 0;
+                    int cFp = 0;
+                    int cFn = 0;
+                    foreach (var kv in contraLangStats.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+                    {
+                        PrintMetricRow(kv.Key.ToUpperInvariant(), kv.Value.Tp, kv.Value.Fp, kv.Value.Fn);
+                        cTp += kv.Value.Tp;
+                        cFp += kv.Value.Fp;
+                        cFn += kv.Value.Fn;
+                    }
+
+                    PrintMetricRow("OVERALL", cTp, cFp, cFn);
+                }
+            }
+
             return ExitOk;
         });
 

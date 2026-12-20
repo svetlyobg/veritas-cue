@@ -7,7 +7,47 @@ using VeritasCue.Core.Text;
 
 namespace VeritasCue.Llm;
 
-public sealed record ValidationOutcome<T>(bool IsValidJson, IReadOnlyList<T> Items, int DroppedCount);
+public sealed class ValidatorDropStats
+{
+    public int InvalidShape { get; set; }
+    public int BelowConfidence { get; set; }
+    public int BannedWord { get; set; }
+    public int UnknownSegmentId { get; set; }
+    public int NonSubjectSpeaker { get; set; }
+    public int HallucinatedQuote { get; set; }
+    public int Duplicate { get; set; }
+    public int OverWindowCap { get; set; }
+    public int InvalidJsonResponses { get; set; }
+
+    public int TotalDropped =>
+        InvalidShape + BelowConfidence + BannedWord + UnknownSegmentId +
+        NonSubjectSpeaker + HallucinatedQuote + Duplicate + OverWindowCap;
+
+    public void MergeFrom(ValidatorDropStats other)
+    {
+        InvalidShape += other.InvalidShape;
+        BelowConfidence += other.BelowConfidence;
+        BannedWord += other.BannedWord;
+        UnknownSegmentId += other.UnknownSegmentId;
+        NonSubjectSpeaker += other.NonSubjectSpeaker;
+        HallucinatedQuote += other.HallucinatedQuote;
+        Duplicate += other.Duplicate;
+        OverWindowCap += other.OverWindowCap;
+        InvalidJsonResponses += other.InvalidJsonResponses;
+    }
+
+    public override string ToString()
+    {
+        return FormattableString.Invariant(
+            $"total={TotalDropped} (hallucinatedQuote={HallucinatedQuote}, belowConf={BelowConfidence}, unknownSeg={UnknownSegmentId}, nonSubject={NonSubjectSpeaker}, bannedWord={BannedWord}, duplicate={Duplicate}, overCap={OverWindowCap}, invalidShape={InvalidShape}, invalidJson={InvalidJsonResponses})");
+    }
+}
+
+public sealed record ValidationOutcome<T>(
+    bool IsValidJson,
+    IReadOnlyList<T> Items,
+    int DroppedCount,
+    ValidatorDropStats? DropStats = null);
 
 /// <summary>
 /// Post-validates raw JSON returned by the LLM for Passes A, B, and C per SPEC §5.5:
@@ -50,9 +90,11 @@ public static partial class LlmResponseValidator
         string? subjectSpeaker = null,
         Action<string>? warnLog = null)
     {
+        var stats = new ValidatorDropStats();
         if (!TryParseRoot(rawJson, out JsonDocument? doc))
         {
-            return new ValidationOutcome<Cue>(IsValidJson: false, [], 0);
+            stats.InvalidJsonResponses++;
+            return new ValidationOutcome<Cue>(IsValidJson: false, [], 0, stats);
         }
 
         using (doc)
@@ -60,7 +102,8 @@ public static partial class LlmResponseValidator
             if (!doc!.RootElement.TryGetProperty("cues", out JsonElement cuesEl) ||
                 cuesEl.ValueKind != JsonValueKind.Array)
             {
-                return new ValidationOutcome<Cue>(IsValidJson: false, [], 0);
+                stats.InvalidJsonResponses++;
+                return new ValidationOutcome<Cue>(IsValidJson: false, [], 0, stats);
             }
 
             Dictionary<string, TranscriptSegment> segById = analyzedSegments
@@ -74,6 +117,7 @@ public static partial class LlmResponseValidator
             {
                 if (item.ValueKind != JsonValueKind.Object)
                 {
+                    stats.InvalidShape++;
                     dropped++;
                     continue;
                 }
@@ -92,6 +136,7 @@ public static partial class LlmResponseValidator
                     string.IsNullOrWhiteSpace(explanation) ||
                     segIds is null || segIds.Count == 0)
                 {
+                    stats.InvalidShape++;
                     dropped++;
                     continue;
                 }
@@ -99,6 +144,7 @@ public static partial class LlmResponseValidator
                 // Rule 4: confidence floor
                 if (confidence.Value < thresholds.LlmMinConfidence)
                 {
+                    stats.BelowConfidence++;
                     dropped++;
                     continue;
                 }
@@ -110,6 +156,7 @@ public static partial class LlmResponseValidator
                         $"Dropped LLM cue ({category}) because explanation contained a banned word: \"{explanation}\"");
                     Debug.WriteLine(msg);
                     warnLog?.Invoke(msg);
+                    stats.BannedWord++;
                     dropped++;
                     continue;
                 }
@@ -130,6 +177,7 @@ public static partial class LlmResponseValidator
 
                 if (!allValidIds || referenced.Count == 0)
                 {
+                    stats.UnknownSegmentId++;
                     dropped++;
                     continue;
                 }
@@ -138,6 +186,7 @@ public static partial class LlmResponseValidator
                 if (!string.IsNullOrWhiteSpace(subjectSpeaker) &&
                     referenced.All(s => s.Speaker is not null && !string.Equals(s.Speaker, subjectSpeaker, StringComparison.Ordinal)))
                 {
+                    stats.NonSubjectSpeaker++;
                     dropped++;
                     continue;
                 }
@@ -146,6 +195,7 @@ public static partial class LlmResponseValidator
                 string combinedText = string.Join(" ", referenced.Select(s => s.Text));
                 if (!VerifyQuote(quote, combinedText))
                 {
+                    stats.HallucinatedQuote++;
                     dropped++;
                     continue;
                 }
@@ -156,6 +206,7 @@ public static partial class LlmResponseValidator
                 string dedupKey = $"{category}|{string.Join(',', segIds)}|{TextNormalizer.NormalizeForMatching(quote)}";
                 if (!seenKeys.Add(dedupKey))
                 {
+                    stats.Duplicate++;
                     dropped++;
                     continue;
                 }
@@ -178,7 +229,9 @@ public static partial class LlmResponseValidator
             // Cap to LlmMaxCuesPerWindow (prefer highest confidence)
             if (valid.Count > thresholds.LlmMaxCuesPerWindow)
             {
-                dropped += valid.Count - thresholds.LlmMaxCuesPerWindow;
+                int over = valid.Count - thresholds.LlmMaxCuesPerWindow;
+                stats.OverWindowCap += over;
+                dropped += over;
                 valid = valid
                     .OrderByDescending(c => c.Confidence)
                     .ThenBy(c => c.StartSec)
@@ -187,7 +240,7 @@ public static partial class LlmResponseValidator
                     .ToList();
             }
 
-            return new ValidationOutcome<Cue>(IsValidJson: true, valid, dropped);
+            return new ValidationOutcome<Cue>(IsValidJson: true, valid, dropped, stats);
         }
     }
 
@@ -271,9 +324,11 @@ public static partial class LlmResponseValidator
         string? subjectSpeaker = null,
         Action<string>? warnLog = null)
     {
+        var stats = new ValidatorDropStats();
         if (!TryParseRoot(rawJson, out JsonDocument? doc))
         {
-            return new ValidationOutcome<Cue>(IsValidJson: false, [], 0);
+            stats.InvalidJsonResponses++;
+            return new ValidationOutcome<Cue>(IsValidJson: false, [], 0, stats);
         }
 
         using (doc)
@@ -281,7 +336,8 @@ public static partial class LlmResponseValidator
             if (!doc!.RootElement.TryGetProperty("contradictions", out JsonElement itemsEl) ||
                 itemsEl.ValueKind != JsonValueKind.Array)
             {
-                return new ValidationOutcome<Cue>(IsValidJson: false, [], 0);
+                stats.InvalidJsonResponses++;
+                return new ValidationOutcome<Cue>(IsValidJson: false, [], 0, stats);
             }
 
             var cues = new List<Cue>();
@@ -292,6 +348,7 @@ public static partial class LlmResponseValidator
             {
                 if (item.ValueKind != JsonValueKind.Object)
                 {
+                    stats.InvalidShape++;
                     dropped++;
                     continue;
                 }
@@ -306,10 +363,24 @@ public static partial class LlmResponseValidator
                     string.IsNullOrWhiteSpace(idB) ||
                     string.Equals(idA, idB, StringComparison.Ordinal) ||
                     string.IsNullOrWhiteSpace(explanation) ||
-                    confidence is null || confidence.Value < thresholds.LlmMinConfidence ||
-                    !claimsById.TryGetValue(idA, out Claim? claimA) ||
+                    confidence is null)
+                {
+                    stats.InvalidShape++;
+                    dropped++;
+                    continue;
+                }
+
+                if (confidence.Value < thresholds.LlmMinConfidence)
+                {
+                    stats.BelowConfidence++;
+                    dropped++;
+                    continue;
+                }
+
+                if (!claimsById.TryGetValue(idA, out Claim? claimA) ||
                     !claimsById.TryGetValue(idB, out Claim? claimB))
                 {
+                    stats.UnknownSegmentId++;
                     dropped++;
                     continue;
                 }
@@ -320,6 +391,7 @@ public static partial class LlmResponseValidator
                         $"Dropped LLM contradiction ({idA}/{idB}) because explanation contained a banned word: \"{explanation}\"");
                     Debug.WriteLine(msg);
                     warnLog?.Invoke(msg);
+                    stats.BannedWord++;
                     dropped++;
                     continue;
                 }
@@ -327,6 +399,7 @@ public static partial class LlmResponseValidator
                 string pairKey = string.CompareOrdinal(idA, idB) <= 0 ? $"{idA}|{idB}" : $"{idB}|{idA}";
                 if (!seenPairs.Add(pairKey))
                 {
+                    stats.Duplicate++;
                     dropped++;
                     continue;
                 }
@@ -369,7 +442,7 @@ public static partial class LlmResponseValidator
                     Speaker: segB?.Speaker ?? segA?.Speaker ?? subjectSpeaker));
             }
 
-            return new ValidationOutcome<Cue>(IsValidJson: true, cues, dropped);
+            return new ValidationOutcome<Cue>(IsValidJson: true, cues, dropped, stats);
         }
     }
 

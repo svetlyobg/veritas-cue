@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "detectedLanguage": "bg",
+  "languageShare": {
+    "bg": 1.0
+  },
+  "codeSwitchingDetected": false,
+  "modelName": "synthetic-eval",
+  "segments": [
+    {
+      "id": "s0001",
+      "startSec": 0.0,
+      "endSec": 3.6,
+      "text": "Потвърдихте ли финалната оферта с доставчика?",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S1",
+      "overlap": false
+    },
+    {
+      "id": "s0002",
+      "startSec": 4.0,
+      "endSec": 12.6,
+      "text": "Доколкото знам, в общи линии предполагам че пратихме мейл, макар че не съм напълно сигурен коя версия точно.",
+      "language": "bg",
+      "avgProbability": 0.95,
+      "noSpeechProbability": 0.01,
+      "words": [],
+      "speaker": "S2",
+      "overlap": false
+    }
+  ]
+}

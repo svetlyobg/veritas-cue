@@ -72,3 +72,17 @@ This file records technical decisions and spike verification results referenced 
   - **`qwen3.5:9b`:** Overall 0.63 precision / 0.50 recall (F1 0.56) — BG 0.50 / 0.60 (3 TP, 3 FP, 2 FN), EN 1.00 / 0.40 (2 TP, 0 FP, 3 FN), elapsed 73.3 s.
   - **`qwen3:8b`:** Overall 0.46 precision / 0.60 recall (F1 0.52) — BG 0.33 / 0.60 (3 TP, 6 FP across BG negatives, 2 FN), EN 0.75 / 0.60 (3 TP, 1 FP, 2 FN), elapsed 66.2 s.
   - **Decision:** Set `LlmOptions.Model` default to `qwen3.5:4b` with `Think = false`, `NumCtx = 8192`, `Temperature = 0.0`, `KeepAlive = "10m"`. Keep LLM enabled for both `en` and `bg` (since `qwen3.5:4b` achieved 0.80 BG precision on synthetic controls). Note that `tenseShift` had 0/2 recall across all ≤ 9B models.
+- [x] **M6 Expanded Eval (2026-12-20):** Expanded `tests/fixtures/eval/` to 60 Pass A fixtures (15 bg + 15 en positives across formal/casual/meeting registers, 15 bg + 15 en negatives) + 24 multi-window Pass B+C contradiction fixtures (6 bg + 6 en positives, 6 bg + 6 en negatives). Fixed `HttpClient.Timeout = Timeout.InfiniteTimeSpan` so `OllamaClient`'s per-call timeout governs long inference. Results (`think=false`, `num_ctx=8192`, `temperature=0`):
+  - **`qwen3.5:4b` (KEPT AS DEFAULT):**
+    - Pass A (60 windows, 141.7 s, **2.36 s/win**): Overall **13 TP / 5 FP / 17 FN** (0.72 prec / 0.43 rec / 0.54 F1); BG **7 TP / 3 FP / 8 FN** (0.70 / 0.47); EN **6 TP / 2 FP / 9 FN** (0.75 / 0.40). Per-category: Deflection 4/3/2, Evasive 2/0/4, Hedging 6/2/0, PronounShift 1/0/5, TenseShift 0/0/6.
+    - Pass B+C Contradictions (48 windows, 145.3 s, **3.03 s/win**): Overall **6 TP / 0 FP / 6 FN** (**1.00 prec** / 0.50 rec / 0.67 F1); BG **2 TP / 0 FP / 4 FN** (1.00 / 0.33); EN **4 TP / 0 FP / 2 FN** (1.00 / 0.67).
+    - Combined (84 fixtures): **19 TP / 5 FP / 23 FN** (**0.79 prec** / 0.45 rec / 0.58 F1).
+  - **`qwen3.5:9b`:**
+    - Pass A (60 windows, 165.1 s, **2.75 s/win**): Overall **12 TP / 3 FP / 18 FN** (0.80 prec / 0.40 rec / 0.53 F1); BG **7 TP / 3 FP / 8 FN** (0.70 / 0.47); EN **5 TP / 0 FP / 10 FN** (1.00 / 0.33). Per-category: Deflection 1/1/5, Evasive 5/0/1, Hedging 6/1/0, PronounShift 0/1/6, TenseShift 0/0/6.
+    - Pass B+C Contradictions (48 windows, 322.5 s, **6.72 s/win**): Overall **12 TP / 11 FP / 0 FN** (0.52 prec / 1.00 rec / 0.69 F1); BG **6 TP / 5 FP / 0 FN** (0.55 / 1.00); EN **6 TP / 6 FP / 0 FN** (0.50 / 1.00).
+    - Combined (84 fixtures): **24 TP / 14 FP / 18 FN** (0.63 prec / 0.57 rec).
+  - **`qwen3:8b`:**
+    - Pass A (60 windows, 227.6 s, **3.79 s/win**): Overall **17 TP / 21 FP / 13 FN** (0.45 prec / 0.57 rec / 0.50 F1); BG **9 TP / 15 FP / 6 FN** (0.38 / 0.60); EN **8 TP / 6 FP / 7 FN** (0.57 / 0.53). Per-category: Deflection 5/1/1, Evasive 6/4/0, Hedging 6/13/0, PronounShift 0/0/6, TenseShift 0/3/6.
+    - Pass B+C Contradictions (48 windows, 370.6 s, **7.72 s/win**): Overall **12 TP / 13 FP / 0 FN** (0.48 prec / 1.00 rec / 0.65 F1); BG **6 TP / 7 FP / 0 FN** (0.46 / 1.00); EN **6 TP / 6 FP / 0 FN** (0.50 / 1.00).
+    - Combined (84 fixtures): **29 TP / 34 FP / 13 FN** (0.46 prec / 0.69 rec).
+  - **Decision:** Keep `qwen3.5:4b` as default — highest combined precision (0.79 vs 0.63 / 0.46), zero false positives on contradictions (1.00 prec / 0.50 rec), BG Pass A precision ≥ 0.60 (0.70), and fastest runtime (2.36 s/win Pass A, 3.03 s/win Pass B+C).

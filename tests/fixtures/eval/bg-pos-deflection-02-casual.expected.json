@@ -1,0 +1,12 @@
+{
+  "language": "bg",
+  "subjectSpeaker": "S2",
+  "cues": [
+    {
+      "category": "deflection",
+      "segmentIds": [
+        "s0002"
+      ]
+    }
+  ]
+}

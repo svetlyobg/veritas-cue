@@ -10,7 +10,10 @@ public static class ServiceCollectionExtensions
 
     public static IServiceCollection AddVeritasLlm(this IServiceCollection services)
     {
-        services.AddHttpClient(HttpClientName);
+        services.AddHttpClient(HttpClientName, client =>
+        {
+            client.Timeout = Timeout.InfiniteTimeSpan;
+        });
         services.AddSingleton(_ => new PromptLibrary());
         services.AddSingleton<ILlmClient>(sp =>
         {

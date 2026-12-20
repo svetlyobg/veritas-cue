@@ -25,6 +25,8 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
     private readonly LlmOptions _options;
     private readonly Action<string>? _warnLog;
 
+    public ValidatorDropStats LastDropStats { get; private set; } = new();
+
     public LinguisticAnalyzer(
         ILlmClient client,
         PromptLibrary promptLibrary,
@@ -109,6 +111,9 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
         int totalSteps = (windows.Count * 2) + 1; // Pass A + Pass B + Pass C
         int completedSteps = 0;
 
+        var dropStats = new ValidatorDropStats();
+        LastDropStats = dropStats;
+
         var allCues = new List<Cue>();
         int failedPassAWindows = 0;
 
@@ -130,6 +135,11 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
                 passASchema,
                 raw => LlmResponseValidator.ValidatePassA(raw, window.AnalyzedSegments, settings.Thresholds, subjectSpeaker, _warnLog),
                 cancellationToken).ConfigureAwait(false);
+
+            if (outcome.DropStats is not null)
+            {
+                dropStats.MergeFrom(outcome.DropStats);
+            }
 
             if (!outcome.IsValidJson)
             {
@@ -186,6 +196,11 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
                     passCSchema,
                     raw => LlmResponseValidator.ValidatePassC(raw, claimsById, segmentsById, settings.Thresholds, subjectSpeaker, _warnLog),
                     cancellationToken).ConfigureAwait(false);
+
+                if (outcome.DropStats is not null)
+                {
+                    dropStats.MergeFrom(outcome.DropStats);
+                }
 
                 if (outcome.IsValidJson)
                 {
@@ -261,6 +276,74 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
         return cues;
     }
 
+    /// <summary>
+    /// Runs Pass B (claim extraction) + Pass C (contradiction check) on a transcript (used by <c>vcue eval</c>).
+    /// </summary>
+    public async Task<(IReadOnlyList<Claim> Claims, IReadOnlyList<Cue> Contradictions, int WindowCount)> RunPassBCOnlyAsync(
+        Transcript transcript,
+        AnalysisSettings settings,
+        string? subjectSpeaker = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transcript);
+        ArgumentNullException.ThrowIfNull(settings);
+
+        IReadOnlyList<TranscriptWindow> windows = TranscriptWindowBuilder.BuildWindows(transcript);
+        string passBSystem = _promptLibrary.GetPassBSystemPrompt();
+        string passBSchema = _promptLibrary.GetPassBSchema();
+        string passCSystem = _promptLibrary.GetPassCSystemPrompt();
+        string passCSchema = _promptLibrary.GetPassCSchema();
+
+        var allClaims = new List<Claim>();
+        int nextClaimNum = 0;
+
+        foreach (TranscriptWindow window in windows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            string userMsg = TranscriptWindowBuilder.FormatPassBUserMessage(window, subjectSpeaker);
+            ValidationOutcome<Claim> outcome = await ExecuteWithJsonRetryAsync(
+                passBSystem,
+                userMsg,
+                passBSchema,
+                raw => LlmResponseValidator.ValidatePassB(raw, window.AnalyzedSegments, ref nextClaimNum, subjectSpeaker),
+                cancellationToken).ConfigureAwait(false);
+
+            if (outcome.IsValidJson)
+            {
+                allClaims.AddRange(outcome.Items);
+            }
+        }
+
+        var contradictions = new List<Cue>();
+        if (allClaims.Count >= 2)
+        {
+            Dictionary<string, Claim> claimsById = allClaims.ToDictionary(c => c.Id, StringComparer.Ordinal);
+            Dictionary<string, TranscriptSegment> segmentsById = transcript.Segments
+                .ToDictionary(s => s.Id, StringComparer.Ordinal);
+
+            foreach (List<Claim> block in PartitionClaims(allClaims))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                string userMsg = FormatClaimsForPassC(block, segmentsById);
+                ValidationOutcome<Cue> outcome = await ExecuteWithJsonRetryAsync(
+                    passCSystem,
+                    userMsg,
+                    passCSchema,
+                    raw => LlmResponseValidator.ValidatePassC(raw, claimsById, segmentsById, settings.Thresholds, subjectSpeaker, _warnLog),
+                    cancellationToken).ConfigureAwait(false);
+
+                if (outcome.IsValidJson)
+                {
+                    contradictions.AddRange(outcome.Items);
+                }
+            }
+        }
+
+        return (allClaims, contradictions, windows.Count);
+    }
+
     private async Task<ValidationOutcome<T>> ExecuteWithJsonRetryAsync<T>(
         string systemPrompt,
         string userMessage,
@@ -287,6 +370,11 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
         catch (LlmUnavailableException ex)
         {
             _warnLog?.Invoke(ex.UserMessage);
+            return new ValidationOutcome<T>(IsValidJson: false, [], 0);
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _warnLog?.Invoke("LLM request timed out.");
             return new ValidationOutcome<T>(IsValidJson: false, [], 0);
         }
     }
