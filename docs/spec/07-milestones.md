@@ -36,6 +36,12 @@ Completed milestones (M0–M4, M3.5) are in [`done.md`](done.md).
 3. "Merge into…" for speakers (re-runs stages 4–7 only, persisted in the job manifest).
 4. Transcript filter by speaker (multi-select), combined with the cue-category filter; "Export filtered transcript (MD)".
 5. Settings hint for "Number of speakers" when auto-detection over-splits.
+6. **Dissolve speaker** (Speakers panel): for a spurious speaker (e.g. S3 that is partly S1, partly S2) reassign each of its turns to the nearest remaining speaker by cosine similarity of speaker embeddings. Use sherpa-onnx `SpeakerEmbeddingExtractor` with the same embedding model as diarization; centroid per remaining speaker = mean embedding of its turns ≥ 1.5 s. Turns < 1.0 s or with best similarity < 0.5 (or margin to second-best < 0.05) stay unassigned and are listed for manual review. Re-runs stages 4–7 only.
+7. **Manual assign**: select one or more segments in the transcript or turns on the speaker tracks → context menu "Assign to → S1/S2/…" (also "New speaker"). If a Whisper segment spans two speakers, offer "Split at word…" first.
+8. All speaker edits (label, merge, dissolve, assign, split) are stored as an ordered edit log `speaker-edits.json` in the job dir and re-applied on top of `speakers.json` on resume; `transcript.attributed.json` is regenerated from it. Undo (Ctrl+Z) for the last edit. Unit tests for each edit type and for re-application order.
+9. **Overlap visibility**: overlapping speech drawn hatched on the speaker tracks; overlap segments marked in the transcript (icon + tooltip "overlapping speech — acoustic cues disabled, words of the quieter speaker may be missing").
+10. **LLM overlap marker**: lines whose segment has `Overlap = true` are sent as `[segmentId] [start-end] [S2] [lang] [overlap] text`; add to the §5.1 INPUT FORMAT: "Lines marked [overlap] contain simultaneous speech; text may be incomplete. Never report evasive or deflection on them." Re-run the M6 eval to confirm no regression.
+11. **Interruption counter** (informational, not a cue): per speaker pair, count turns that start while the other speaker is still talking (overlap ≥ 0.3 s at the start). Shown in the Speakers panel and in the Markdown report's speakers table.
 
 ### M7.5 — Review UI (NLE-style timeline & inspector)
 Goal: make a recording reviewable like in a video editor. All visuals show **measurements and cues only — never a score, index, percentage verdict or "calm/deceptive" state** (§8).
