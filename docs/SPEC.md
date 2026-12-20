@@ -16,4 +16,4 @@ The specification is split by section so agents read only what a task needs. Fol
 | [`spec/07-milestones.md`](spec/07-milestones.md) | §7 open milestones (M5 →) | Starting a milestone |
 | [`spec/done.md`](spec/done.md) | Completed M0–M4, M3.5 | Only for history |
 
-Typical reading set per milestone: M5 → 00, 04, 07 · M6 → 00, 05, 04 (§4.5), 06 (§6.7), 07 · M7 → 00, 03 (§3.4–3.5), 07 · M8 → 00, 03, 06 (§6.8), 07.
+Typical reading set per milestone: M7.1/M7.5 → 00, 03 (§3.4–3.5), 04, 07 · M5 → 00, 04, 07 · M6 → 00, 05, 04 (§4.5), 06 (§6.7), 07 · M7 → 00, 03 (§3.4–3.5), 07 · M8 → 00, 03, 06 (§6.8), 07.

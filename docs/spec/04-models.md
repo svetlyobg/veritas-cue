@@ -17,7 +17,8 @@ public enum LanguageCode { Unknown, Bg, En }
 public enum SourceKind { LocalFile, YouTube }
 public enum CueCategory { VocalPitch, VocalEnergy, Pause, SpeechRate, Blink, Gaze, HeadMovement,
                           Hedging, Evasive, Deflection, PronounShift, TenseShift, Contradiction,
-                          ResponseLatency }   // drawn in the Pause lane
+                          ResponseLatency,   // drawn in the Pause lane
+                          Filler }           // drawn in the Linguistic lane (M7.5)
 public enum CueSource { Acoustic, Vision, Llm, Lexicon }
 public enum Severity { Low, Medium, High }
 public enum QualityFlag { Ok, LowSnr, Clipping, NoSpeech, ShortBaseline, NoFace, MultipleFaces,

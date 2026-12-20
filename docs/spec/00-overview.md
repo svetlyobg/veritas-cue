@@ -25,7 +25,8 @@
 ---
 
 ## 8. Non-goals (explicitly out of scope)
-- Any "truth score", "deception probability" or single aggregated verdict number.
+- Any "truth score", "deception probability/index", "stress index", 0–100 gauge, "calm/passed" state or single aggregated verdict number.
+- Heart rate from video (rPPG), pupil diameter, or other physiological claims that cannot be measured reliably from compressed consumer video.
 - Real-time / live camera analysis.
 - Cloud processing of audio/video (only transcript text may go to a cloud LLM, opt-in).
 - Languages other than bg/en.

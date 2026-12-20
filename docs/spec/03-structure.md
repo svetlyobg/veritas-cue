@@ -232,7 +232,7 @@ Cue color map (fixed, dark-theme friendly, also used in Markdown legend):
 | `Pause`, `ResponseLatency` | `#4EA8DE` | Pause |
 | `SpeechRate` | `#48BFE3` | Rate |
 | `Blink`, `Gaze`, `HeadMovement` | `#B5179E` | Face |
-| `Hedging`, `Evasive`, `Deflection`, `PronounShift`, `TenseShift` | `#F9C74F` | Linguistic |
+| `Hedging`, `Evasive`, `Deflection`, `PronounShift`, `TenseShift`, `Filler` | `#F9C74F` | Linguistic |
 | `Contradiction` | `#F94144` | Contradiction |
 
 Severity maps to opacity: Low 0.45, Medium 0.7, High 1.0.
