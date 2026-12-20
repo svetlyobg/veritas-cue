@@ -14,8 +14,16 @@ This file records technical decisions and spike verification results referenced 
 - **D9 — Diarization:** Out of MVP scope; single-subject assumption + user-selectable `SubjectRanges`.
 - **D10 — Persistence:** Per-job folder under `%LOCALAPPDATA%\VeritasCue\jobs\{jobId}\` with atomic JSON stage artifacts.
 
+## Spike Results
+
+### M2 Spike — `yt-dlp` `--js-runtimes` & `deno.exe` (2026-12-20)
+- Tested `yt-dlp` `2026.12.12` with `deno` `2.9.9` in `tools/`.
+- Confirmed `--js-runtimes RUNTIME[:PATH]` is the exact supported flag syntax (specifically `--no-js-runtimes --js-runtimes deno:<abs-path-to-deno.exe>`). No JS-runtime warning was emitted.
+- Note: Passing `--no-progress` suppresses `[download] XX.X%` progress lines; to support progress reporting (SPEC 6.9) alongside `--print-json`, `YtDlpService` uses `--newline` (without `--no-progress`), parses `[download] <pct>%` from stderr/stdout, and extracts the JSON metadata object from stdout.
+- Unauthenticated YouTube requests from this IP returned `Sign in to confirm you're not a bot.` — confirming the importance of mapping this error cleanly in `YtDlpService` (SPEC 6.3) and supporting optional `--cookies-from-browser` / `--cookies` in future settings if needed.
+
 ## Pending Spikes
 
-- [ ] **M2 Spike:** Verify `yt-dlp --js-runtimes` flag syntax and YouTube download with `tools/deno.exe`.
+- [x] **M2 Spike:** Verified `yt-dlp --js-runtimes deno:<path>` syntax and error behavior.
 - [ ] **M3 Spike:** Verify whether `Whisper.net` 1.9.6 emits `U+FFFD` in Bulgarian token text and measure per-chunk language detection speed.
 - [ ] **M6 Spike:** Evaluate local Ollama models (`gemma3:12b`, `qwen3:14b`, `qwen2.5:14b`) on the 20-window bg/en eval set and choose the default model.

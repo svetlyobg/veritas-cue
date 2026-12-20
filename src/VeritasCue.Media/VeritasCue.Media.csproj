@@ -2,4 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="..\VeritasCue.Core\VeritasCue.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="VeritasCue.Core.Tests" />
+  </ItemGroup>
 </Project>
