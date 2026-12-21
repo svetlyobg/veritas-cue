@@ -24,13 +24,34 @@ public sealed record AcousticFrameSummary(
     double SyllablesPerSec,
     double VoicedRatio);
 
+public sealed record ResponseLatencyMeasurement(
+    double PromptEndSec,
+    double AnswerStartSec,
+    double LatencySec,
+    double ThresholdSec,
+    bool ExceedsThreshold,
+    string PromptSpeaker,
+    string AnswerSpeaker,
+    bool IsQuestion);
+
+public sealed record FillerMarker(
+    double StartSec,
+    double EndSec,
+    string Text,
+    bool IsAcousticFallback,
+    double Confidence,
+    string? SegmentId = null,
+    string? Speaker = null);
+
 public sealed record AcousticAnalysis(
     string SchemaVersion,
     double SnrDb,
     IReadOnlyList<QualityFlag> Quality,
     BaselineStats Baseline,
     IReadOnlyList<AcousticFrameSummary> Windows,
-    IReadOnlyList<Cue> Cues);
+    IReadOnlyList<Cue> Cues,
+    IReadOnlyList<ResponseLatencyMeasurement>? ResponseLatencies = null,
+    IReadOnlyList<FillerMarker>? Fillers = null);
 
 public sealed record VisionSample(
     double TimeSec,

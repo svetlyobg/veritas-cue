@@ -7,7 +7,9 @@ namespace VeritasCue.Acoustics;
 public sealed record AcousticDetectionOutput(
     IReadOnlyList<AcousticFrameSummary> Windows,
     IReadOnlyList<Cue> Cues,
-    bool MultipleSpeakersSuspected);
+    bool MultipleSpeakersSuspected,
+    IReadOnlyList<ResponseLatencyMeasurement> ResponseLatencies,
+    IReadOnlyList<FillerMarker> Fillers);
 
 /// <summary>
 /// Builds 1 s hop summaries, detects pitch/energy/speech-rate/pause deviation cues against baseline,
@@ -167,18 +169,31 @@ public static class AcousticCueDetector
         // 4. Pause cues
         rawCues.AddRange(PauseDetector.DetectPauseCues(pauses, baseline, t, snr.IsLowSnr, subjectSpeaker));
 
-        // 5. ResponseLatency cues (only when diarization is active with multiple speakers)
+        // 5. ResponseLatency cues + measurements (only when diarization is active with multiple speakers)
+        IReadOnlyList<ResponseLatencyMeasurement> latencyMeasurements = [];
         if (diarizationActive && diarization!.Turns.Count >= 2)
         {
-            rawCues.AddRange(ResponseLatencyDetector.Detect(
+            ResponseLatencyDetectionResult latResult = ResponseLatencyDetector.DetectWithMeasurements(
                 diarization.Turns,
                 subjectSpeaker!,
                 transcript,
                 frames,
                 baseline,
                 t,
-                snr.IsLowSnr));
+                snr.IsLowSnr);
+            rawCues.AddRange(latResult.Cues);
+            latencyMeasurements = latResult.Measurements;
         }
+
+        // 6. Filler cues & markers (lexicon + acoustic fallback, SPEC §7 M7.5 item 6)
+        FillerDetectionResult fillerResult = FillerCueDetector.Detect(
+            transcript,
+            frames,
+            baseline,
+            snr.IsLowSnr,
+            diarization,
+            ranges);
+        rawCues.AddRange(fillerResult.Cues);
 
         // Sort by StartSec and assign sequential IDs
         List<Cue> ordered = rawCues
@@ -187,7 +202,7 @@ public static class AcousticCueDetector
             .Select((c, idx) => c with { Id = string.Create(CultureInfo.InvariantCulture, $"ac{idx + 1:D4}") })
             .ToList();
 
-        return new AcousticDetectionOutput(windows, ordered, multiSpeakers);
+        return new AcousticDetectionOutput(windows, ordered, multiSpeakers, latencyMeasurements, fillerResult.Markers);
     }
 
     /// <summary>

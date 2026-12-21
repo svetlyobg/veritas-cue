@@ -29,6 +29,7 @@ public enum CueCategory
     TenseShift,
     Contradiction,
     ResponseLatency,
+    Filler,
 }
 
 public enum CueSource

@@ -23,7 +23,7 @@ public sealed class CueCategoryToBrushConverter : IValueConverter
         CueCategory.Pause or CueCategory.ResponseLatency => "#4EA8DE",
         CueCategory.SpeechRate => "#48BFE3",
         CueCategory.Blink or CueCategory.Gaze or CueCategory.HeadMovement => "#B5179E",
-        CueCategory.Hedging or CueCategory.Evasive or CueCategory.Deflection or CueCategory.PronounShift or CueCategory.TenseShift => "#F9C74F",
+        CueCategory.Hedging or CueCategory.Evasive or CueCategory.Deflection or CueCategory.PronounShift or CueCategory.TenseShift or CueCategory.Filler => "#F9C74F",
         CueCategory.Contradiction => "#F94144",
         _ => "#8892A0",
     };

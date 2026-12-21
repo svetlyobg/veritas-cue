@@ -20,7 +20,7 @@ public sealed class CueFusionService
         ("Pause", "#4EA8DE", [CueCategory.Pause, CueCategory.ResponseLatency]),
         ("Rate", "#48BFE3", [CueCategory.SpeechRate]),
         ("Face", "#B5179E", [CueCategory.Blink, CueCategory.Gaze, CueCategory.HeadMovement]),
-        ("Linguistic", "#F9C74F", [CueCategory.Hedging, CueCategory.Evasive, CueCategory.Deflection, CueCategory.PronounShift, CueCategory.TenseShift]),
+        ("Linguistic", "#F9C74F", [CueCategory.Hedging, CueCategory.Evasive, CueCategory.Deflection, CueCategory.PronounShift, CueCategory.TenseShift, CueCategory.Filler]),
         ("Contradiction", "#F94144", [CueCategory.Contradiction]),
     ];
 

@@ -444,6 +444,7 @@ public sealed class MarkdownReportExporter : IReportExporter
         sb.Append("- All cues are statistical or linguistic indicators of stress, hesitation, cognitive load, or inconsistency relative to the speaker's own baseline; they cannot establish intent or truthfulness.\n");
         sb.Append("- Acoustic features are sensitive to microphone distance, background noise, and audio compression; low-SNR or clipped audio reduces confidence or disables energy cues.\n");
         sb.Append("- Automatic speech recognition and speaker diarization errors (especially during overlapping speech) can affect word timestamps, pause detection, and speaker attribution.\n");
+        sb.Append("- Whisper tends to drop non-lexical filled pauses (e.g. \"ъъъ\"/\"um\"); filler detection therefore combines a bg/en lexicon with an acoustic fallback (150–600 ms flat-F0 voiced segments without words, confidence 0.4).\n");
     }
 
     private static string FormatLanguages(Transcript transcript)

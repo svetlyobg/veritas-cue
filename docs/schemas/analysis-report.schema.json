@@ -679,7 +679,8 @@
                   "pronounShift",
                   "tenseShift",
                   "contradiction",
-                  "responseLatency"
+                  "responseLatency",
+                  "filler"
                 ]
               },
               "source": {
@@ -774,6 +775,100 @@
               "relatedCueIds"
             ]
           }
+        },
+        "responseLatencies": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "promptEndSec": {
+                "type": "number"
+              },
+              "answerStartSec": {
+                "type": "number"
+              },
+              "latencySec": {
+                "type": "number"
+              },
+              "thresholdSec": {
+                "type": "number"
+              },
+              "exceedsThreshold": {
+                "type": "boolean"
+              },
+              "promptSpeaker": {
+                "type": "string"
+              },
+              "answerSpeaker": {
+                "type": "string"
+              },
+              "isQuestion": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "promptEndSec",
+              "answerStartSec",
+              "latencySec",
+              "thresholdSec",
+              "exceedsThreshold",
+              "promptSpeaker",
+              "answerSpeaker",
+              "isQuestion"
+            ]
+          },
+          "default": null
+        },
+        "fillers": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "startSec": {
+                "type": "number"
+              },
+              "endSec": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              },
+              "isAcousticFallback": {
+                "type": "boolean"
+              },
+              "confidence": {
+                "type": "number"
+              },
+              "segmentId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "speaker": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "startSec",
+              "endSec",
+              "text",
+              "isAcousticFallback",
+              "confidence"
+            ]
+          },
+          "default": null
         }
       },
       "required": [

@@ -142,7 +142,9 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
             Quality: finalQuality,
             Baseline: baseline,
             Windows: detected.Windows,
-            Cues: detected.Cues);
+            Cues: detected.Cues,
+            ResponseLatencies: detected.ResponseLatencies,
+            Fillers: detected.Fillers);
     }
 
     public static IReadOnlyList<TimeRange>? ResolveEffectiveSubjectRanges(

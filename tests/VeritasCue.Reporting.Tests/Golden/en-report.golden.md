@@ -95,3 +95,4 @@ First stated the release shipped on Monday morning, later stated the launch was 
 - All cues are statistical or linguistic indicators of stress, hesitation, cognitive load, or inconsistency relative to the speaker's own baseline; they cannot establish intent or truthfulness.
 - Acoustic features are sensitive to microphone distance, background noise, and audio compression; low-SNR or clipped audio reduces confidence or disables energy cues.
 - Automatic speech recognition and speaker diarization errors (especially during overlapping speech) can affect word timestamps, pause detection, and speaker attribution.
+- Whisper tends to drop non-lexical filled pauses (e.g. "ъъъ"/"um"); filler detection therefore combines a bg/en lexicon with an acoustic fallback (150–600 ms flat-F0 voiced segments without words, confidence 0.4).

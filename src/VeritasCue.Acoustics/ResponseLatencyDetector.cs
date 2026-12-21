@@ -3,6 +3,10 @@ using VeritasCue.Core.Models;
 
 namespace VeritasCue.Acoustics;
 
+public sealed record ResponseLatencyDetectionResult(
+    IReadOnlyList<Cue> Cues,
+    IReadOnlyList<ResponseLatencyMeasurement> Measurements);
+
 /// <summary>
 /// Detects <see cref="CueCategory.ResponseLatency"/> cues per SPEC §6.6:
 /// gap between the end of another speaker's turn and the start of the subject's next turn,
@@ -26,9 +30,21 @@ public static class ResponseLatencyDetector
         Thresholds thresholds,
         bool isLowSnr)
     {
+        return DetectWithMeasurements(turns, subjectSpeaker, transcript, frames, baseline, thresholds, isLowSnr).Cues;
+    }
+
+    public static ResponseLatencyDetectionResult DetectWithMeasurements(
+        IReadOnlyList<SpeakerTurn> turns,
+        string subjectSpeaker,
+        Transcript transcript,
+        IReadOnlyList<AcousticFrameSample> frames,
+        BaselineStats baseline,
+        Thresholds thresholds,
+        bool isLowSnr)
+    {
         if (turns.Count < 2 || string.IsNullOrWhiteSpace(subjectSpeaker))
         {
-            return [];
+            return new ResponseLatencyDetectionResult([], []);
         }
 
         List<SpeakerTurn> ordered = turns
@@ -60,7 +76,7 @@ public static class ResponseLatencyDetector
 
         if (pairs.Count == 0)
         {
-            return [];
+            return new ResponseLatencyDetectionResult([], []);
         }
 
         List<double> baselineLatencies = pairs
@@ -75,16 +91,25 @@ public static class ResponseLatencyDetector
             : MinLatencyCueSec;
 
         var cues = new List<Cue>();
+        var measurements = new List<ResponseLatencyMeasurement>(pairs.Count);
         foreach (var (prompt, answer, gap) in pairs)
         {
-            if (gap < cutoffSec)
-            {
-                continue;
-            }
-
             bool qPunct = EndedWithQuestionMark(transcript, prompt);
             bool qF0 = HasRisingFinalF0(frames, prompt);
-            if (!qPunct && !qF0)
+            bool isQuestion = qPunct || qF0;
+            bool exceeds = gap >= cutoffSec && isQuestion;
+
+            measurements.Add(new ResponseLatencyMeasurement(
+                PromptEndSec: Math.Round(prompt.EndSec, 3),
+                AnswerStartSec: Math.Round(answer.StartSec, 3),
+                LatencySec: Math.Round(gap, 3),
+                ThresholdSec: Math.Round(cutoffSec, 3),
+                ExceedsThreshold: exceeds,
+                PromptSpeaker: prompt.Speaker,
+                AnswerSpeaker: answer.Speaker,
+                IsQuestion: isQuestion));
+
+            if (!exceeds)
             {
                 continue;
             }
@@ -138,7 +163,7 @@ public static class ResponseLatencyDetector
                 Speaker: subjectSpeaker));
         }
 
-        return cues;
+        return new ResponseLatencyDetectionResult(cues, measurements);
     }
 
     public static bool EndedWithQuestionMark(Transcript transcript, SpeakerTurn promptTurn)

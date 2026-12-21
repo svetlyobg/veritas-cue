@@ -67,6 +67,7 @@ public sealed partial class TranscriptViewModel : ObservableObject
         "Deflection",
         "PronounShift",
         "TenseShift",
+        "Filler",
         "Contradiction",
     ];
 
