@@ -270,6 +270,13 @@
             "null"
           ],
           "default": null
+        },
+        "importedSrtPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [

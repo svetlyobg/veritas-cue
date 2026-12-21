@@ -1,6 +1,7 @@
 using System.Reflection;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Serialization;
+using VeritasCue.Core.Text;
 
 namespace VeritasCue.Core.Fusion;
 
@@ -56,7 +57,7 @@ public sealed class CueFusionService
 
         IReadOnlyList<Cue> fusedCues = FuseCues(allRawCues, transcript.Segments);
         IReadOnlyList<TimelineLane> lanes = BuildLanes(fusedCues, vision);
-        IReadOnlyList<QualityFlag> quality = AggregateQualityFlags(diarization, acoustics, vision, linguistics);
+        IReadOnlyList<QualityFlag> quality = AggregateQualityFlags(diarization, acoustics, vision, linguistics, transcript);
 
         string resolvedVersion = !string.IsNullOrWhiteSpace(appVersion)
             ? appVersion
@@ -234,7 +235,8 @@ public sealed class CueFusionService
         DiarizationResult? diarization,
         AcousticAnalysis acoustics,
         VisionAnalysis? vision,
-        LinguisticAnalysis? linguistics)
+        LinguisticAnalysis? linguistics,
+        Transcript? transcript = null)
     {
         var flags = new List<QualityFlag>();
         var seen = new HashSet<QualityFlag>();
@@ -259,6 +261,14 @@ public sealed class CueFusionService
         AddRange(acoustics.Quality);
         AddRange(vision?.Quality);
         AddRange(linguistics?.Quality);
+
+        if (transcript is not null &&
+            string.Equals(transcript.ModelName, SrtReader.ImportedModelName, StringComparison.Ordinal) &&
+            SrtReader.HasNoPunctuation(transcript) &&
+            seen.Add(QualityFlag.LowAsrConfidence))
+        {
+            flags.Add(QualityFlag.LowAsrConfidence);
+        }
 
         if (flags.Count == 0)
         {

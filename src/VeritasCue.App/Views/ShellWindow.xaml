@@ -43,10 +43,16 @@
     <Menu Grid.Row="0" Background="#1A1D24" Foreground="#D4D8E2" Padding="4,2">
       <MenuItem Header="_File">
         <MenuItem Header="_Open report…" Command="{Binding OpenReportCommand}" />
+        <MenuItem Header="_Import subtitles (.srt)…" Command="{Binding ImportSubtitlesCommand}" IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}" />
         <Separator />
-        <MenuItem Header="Export _JSON…" Command="{Binding ExportJsonCommand}" IsEnabled="{Binding HasReport}" />
-        <MenuItem Header="Export _Markdown…" Command="{Binding ExportMarkdownCommand}" IsEnabled="{Binding HasReport}" />
-        <MenuItem Header="Export _filtered transcript (MD)…" Command="{Binding ExportFilteredTranscriptMarkdownCommand}" IsEnabled="{Binding HasReport}" />
+        <MenuItem Header="_Export" IsEnabled="{Binding HasReport}">
+          <MenuItem Header="Report (_JSON)…" Command="{Binding ExportJsonCommand}" />
+          <MenuItem Header="Report (_Markdown)…" Command="{Binding ExportMarkdownCommand}" />
+          <MenuItem Header="_Subtitles (SRT)…" Command="{Binding ExportSrtCommand}" />
+          <Separator />
+          <MenuItem Header="Filtered transcript (_MD)…" Command="{Binding ExportFilteredTranscriptMarkdownCommand}" />
+          <MenuItem Header="Filtered subtitles (_SRT, selected speakers)…" Command="{Binding ExportFilteredSrtCommand}" />
+        </MenuItem>
         <Separator />
         <MenuItem Header="E_xit" Click="OnExitClick" />
       </MenuItem>

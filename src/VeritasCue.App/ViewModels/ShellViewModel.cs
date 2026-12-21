@@ -35,6 +35,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private string? _currentJobId;
     private string? _currentExternalReportPath;
     private string? _currentSubjectOverride;
+    private string? _importedSrtPath;
     private List<SpeakerEdit> _speakerEdits = [];
 
     public PlayerViewModel Player { get; }
@@ -240,6 +241,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         _currentExternalReportPath = null;
         _currentSubjectOverride = null;
+        _importedSrtPath = null;
         await RunPipelineCoreAsync(InputPath.Trim(), subjectOverride: null).ConfigureAwait(true);
     }
 
@@ -301,6 +303,31 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    private async Task ImportSubtitlesAsync()
+    {
+        if (IsRunning)
+        {
+            return;
+        }
+
+        string? srtPath = _dialogs.OpenSrtFile();
+        if (string.IsNullOrWhiteSpace(srtPath))
+        {
+            return;
+        }
+
+        _importedSrtPath = srtPath;
+        if (string.IsNullOrWhiteSpace(InputPath))
+        {
+            StatusText = $"Selected subtitles: {Path.GetFileName(srtPath)}. Now select a media file and click Analyze.";
+            return;
+        }
+
+        _currentExternalReportPath = null;
+        await RunPipelineCoreAsync(InputPath.Trim(), _currentSubjectOverride).ConfigureAwait(true);
+    }
+
+    [RelayCommand]
     private async Task ExportJsonAsync()
     {
         await ExportFormatAsync("json").ConfigureAwait(true);
@@ -310,6 +337,48 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private async Task ExportMarkdownAsync()
     {
         await ExportFormatAsync("md").ConfigureAwait(true);
+    }
+
+    [RelayCommand]
+    private async Task ExportSrtAsync()
+    {
+        await ExportFormatAsync("srt").ConfigureAwait(true);
+    }
+
+    [RelayCommand]
+    private async Task ExportFilteredSrtAsync()
+    {
+        if (_currentReport is null)
+        {
+            return;
+        }
+
+        AnalysisReport report = ApplyEditedSpeakerLabels(_currentReport);
+        IReadOnlySet<string>? speakerFilter = Transcript.GetSelectedSpeakerFilter();
+        string baseName = ReportFileNamer.BuildFileName(report, "srt");
+        string defaultName = speakerFilter is { Count: > 0 }
+            ? Path.GetFileNameWithoutExtension(baseName) + "_filtered.srt"
+            : baseName;
+
+        string? outPath = _dialogs.SaveExportFile(defaultName, "srt");
+        if (string.IsNullOrWhiteSpace(outPath))
+        {
+            return;
+        }
+
+        try
+        {
+            await SrtReportExporter.ExportFilteredAsync(report, outPath, speakerFilter).ConfigureAwait(true);
+            string scope = speakerFilter is { Count: > 0 }
+                ? $"{speakerFilter.Count} selected speaker(s)"
+                : "all speakers";
+            StatusText = $"Exported subtitles ({scope}) to {outPath}.";
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"SRT export failed: {ex.Message}";
+            ErrorDetails = ex.ToString();
+        }
     }
 
     [RelayCommand]
@@ -726,6 +795,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             EnableLlm = enableLlmForJob,
             Llm = enableLlmForJob ? _liveLlmOptions.ToSnapshot() : null,
+            ImportedSrtPath = _importedSrtPath,
         };
 
         _jobCts?.Dispose();

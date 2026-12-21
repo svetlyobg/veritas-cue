@@ -4,6 +4,7 @@ using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Serialization;
+using VeritasCue.Core.Text;
 
 namespace VeritasCue.Core.Pipeline;
 
@@ -696,7 +697,8 @@ public sealed class AnalysisPipeline
         IProgress<PipelineProgress>? progress,
         CancellationToken cancellationToken)
     {
-        if (_transcriber is null)
+        bool useSrtImport = !string.IsNullOrWhiteSpace(settings.ImportedSrtPath);
+        if (!useSrtImport && _transcriber is null)
         {
             throw new InvalidOperationException("ITranscriber is not registered in AnalysisPipeline.");
         }
@@ -709,8 +711,7 @@ public sealed class AnalysisPipeline
             cancellationToken).ConfigureAwait(false);
 
         string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
-        long? modelSizeBytes = TryGetWhisperModelSize(settings.WhisperModel);
-        var hashContext = new StageHashContext(WhisperModelSizeBytes: modelSizeBytes);
+        StageHashContext hashContext = BuildHashContext(settings);
         string transcribeHash = JobStore.ComputeStageSettingsHash(PipelineStage.Transcribe, settings, hashContext);
 
         var stages = new Dictionary<PipelineStage, StageRecord>();
@@ -749,13 +750,23 @@ public sealed class AnalysisPipeline
                     null,
                     cancellationToken).ConfigureAwait(false);
 
-                string wavForAsr = settings.Denoise && !string.IsNullOrWhiteSpace(media.Audio.DenoisedWavPath)
-                    ? media.Audio.DenoisedWavPath
-                    : media.Audio.RawWavPath;
+                if (useSrtImport)
+                {
+                    progress?.Report(new PipelineProgress(PipelineStage.Transcribe, 3, stageCount, 0.2, "Importing SRT subtitles..."));
+                    transcript = await SrtReader.ReadFileAsync(settings.ImportedSrtPath!, settings.LanguageMode, cancellationToken)
+                        .ConfigureAwait(false);
+                    progress?.Report(new PipelineProgress(PipelineStage.Transcribe, 3, stageCount, 1.0, "Imported SRT subtitles."));
+                }
+                else
+                {
+                    string wavForAsr = settings.Denoise && !string.IsNullOrWhiteSpace(media.Audio.DenoisedWavPath)
+                        ? media.Audio.DenoisedWavPath
+                        : media.Audio.RawWavPath;
 
-                var stageProgress = CreateStageProgress(progress, PipelineStage.Transcribe, 3, stageCount, "Transcribing speech...");
-                transcript = await _transcriber.TranscribeAsync(wavForAsr, settings, stageProgress, cancellationToken)
-                    .ConfigureAwait(false);
+                    var stageProgress = CreateStageProgress(progress, PipelineStage.Transcribe, 3, stageCount, "Transcribing speech...");
+                    transcript = await _transcriber!.TranscribeAsync(wavForAsr, settings, stageProgress, cancellationToken)
+                        .ConfigureAwait(false);
+                }
 
                 await _jobStore.WriteArtifactAsync(
                     media.JobId,
@@ -998,13 +1009,39 @@ public sealed class AnalysisPipeline
         long? whisperSize = TryGetWhisperModelSize(settings.WhisperModel);
         long? segSize = TryGetModelSize(DefaultSegmentationModel);
         long? embSize = TryGetModelSize(DefaultEmbeddingModel);
+        string? srtIdentity = TryGetFileIdentity(settings.ImportedSrtPath);
         return new StageHashContext(
             WhisperModelSizeBytes: whisperSize,
             SegmentationModelName: Path.GetFileName(DefaultSegmentationModel),
             SegmentationModelSizeBytes: segSize,
             EmbeddingModelName: Path.GetFileName(DefaultEmbeddingModel),
             EmbeddingModelSizeBytes: embSize,
-            SpeakerEditsHash: speakerEditsHash);
+            SpeakerEditsHash: speakerEditsHash,
+            ImportedSrtIdentity: srtIdentity);
+    }
+
+    private static string? TryGetFileIdentity(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+
+        try
+        {
+            string full = Path.GetFullPath(filePath);
+            if (!File.Exists(full))
+            {
+                return full;
+            }
+
+            var info = new FileInfo(full);
+            return $"{full.ToLowerInvariant()}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        }
+        catch
+        {
+            return filePath;
+        }
     }
 
     private long? TryGetModelSize(string relativeModelPath)

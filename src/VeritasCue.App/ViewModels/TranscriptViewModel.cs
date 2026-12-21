@@ -290,6 +290,18 @@ public sealed partial class TranscriptViewModel : ObservableObject
         }
     }
 
+    public IReadOnlySet<string>? GetSelectedSpeakerFilter()
+    {
+        if (SpeakerFilters.Count == 0 || SpeakerFilters.All(f => f.IsSelected))
+        {
+            return null;
+        }
+
+        return new HashSet<string>(
+            SpeakerFilters.Where(f => f.IsSelected && !string.IsNullOrWhiteSpace(f.SpeakerId)).Select(f => f.SpeakerId!),
+            StringComparer.Ordinal);
+    }
+
     private void OnSpeakerFilterItemChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(SpeakerFilterItem.IsSelected))

@@ -17,7 +17,8 @@ public sealed record StageHashContext(
     long? SegmentationModelSizeBytes = null,
     string? EmbeddingModelName = null,
     long? EmbeddingModelSizeBytes = null,
-    string? SpeakerEditsHash = null);
+    string? SpeakerEditsHash = null,
+    string? ImportedSrtIdentity = null);
 
 public sealed class JobStore
 {
@@ -104,7 +105,8 @@ public sealed class JobStore
                     ComputeStageSettingsHash(PipelineStage.ExtractAudio, settings, ctx),
                     $"lang={settings.LanguageMode}",
                     $"model={Path.GetFileName(settings.WhisperModel)}",
-                    $"size={ctx.WhisperModelSizeBytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}")),
+                    $"size={ctx.WhisperModelSizeBytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}",
+                    $"srt={ctx.ImportedSrtIdentity ?? settings.ImportedSrtPath ?? "none"}")),
 
             PipelineStage.Diarize =>
                 ComputeSha256Hex(string.Join('|',

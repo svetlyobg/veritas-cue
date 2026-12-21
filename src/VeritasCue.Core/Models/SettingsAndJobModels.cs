@@ -34,7 +34,8 @@ public sealed record AnalysisSettings(
     bool EnableDiarization = true,
     int? NumSpeakers = null,
     double DiarizationThreshold = 0.7,
-    string? SubjectSpeaker = null);
+    string? SubjectSpeaker = null,
+    string? ImportedSrtPath = null);
 
 public sealed record PipelineProgress(
     PipelineStage Stage,

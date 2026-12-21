@@ -28,12 +28,26 @@ public sealed class DialogService
         return dlg.ShowDialog() == true ? dlg.FileName : null;
     }
 
+    public string? OpenSrtFile()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Import subtitles (.srt)",
+            Filter = "SubRip Subtitles (*.srt)|*.srt|All Files (*.*)|*.*",
+            CheckFileExists = true,
+        };
+        return dlg.ShowDialog() == true ? dlg.FileName : null;
+    }
+
     public string? SaveExportFile(string defaultFileName, string format, string? defaultDirectory = null)
     {
         string ext = format.Trim().TrimStart('.').ToLowerInvariant();
-        string filter = ext == "md"
-            ? "Markdown Report (*.md)|*.md|All Files (*.*)|*.*"
-            : "JSON Report (*.json)|*.json|All Files (*.*)|*.*";
+        string filter = ext switch
+        {
+            "md" => "Markdown Report (*.md)|*.md|All Files (*.*)|*.*",
+            "srt" => "SubRip Subtitles (*.srt)|*.srt|All Files (*.*)|*.*",
+            _ => "JSON Report (*.json)|*.json|All Files (*.*)|*.*",
+        };
 
         string initialDir = !string.IsNullOrWhiteSpace(defaultDirectory)
             ? defaultDirectory

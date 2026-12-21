@@ -9,8 +9,10 @@ public static class ServiceCollectionExtensions
     {
         services.AddSingleton<JsonReportExporter>();
         services.AddSingleton<MarkdownReportExporter>();
+        services.AddSingleton<SrtReportExporter>();
         services.AddSingleton<IReportExporter>(sp => sp.GetRequiredService<JsonReportExporter>());
         services.AddSingleton<IReportExporter>(sp => sp.GetRequiredService<MarkdownReportExporter>());
+        services.AddSingleton<IReportExporter>(sp => sp.GetRequiredService<SrtReportExporter>());
         return services;
     }
 }

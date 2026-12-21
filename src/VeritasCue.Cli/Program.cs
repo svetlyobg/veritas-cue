@@ -99,13 +99,17 @@ public static class Program
         {
             Description = "Whisper model filename or path.",
         };
+        var srtOpt = new Option<string?>("--srt")
+        {
+            Description = "Optional .srt subtitle file to import instead of running Whisper.",
+        };
         var outOpt = new Option<string?>("--out")
         {
             Description = "Output directory for exported reports.",
         };
         var formatOpt = new Option<string>("--format")
         {
-            Description = "Export formats (comma-separated: json,md).",
+            Description = "Export formats (comma-separated: json,md,srt).",
             DefaultValueFactory = _ => "json,md",
         };
 
@@ -120,6 +124,7 @@ public static class Program
             subjectOpt,
             denoiseOpt,
             modelOpt,
+            srtOpt,
             outOpt,
             formatOpt,
         };
@@ -135,6 +140,7 @@ public static class Program
             string? subjectSpeaker = parseResult.GetValue(subjectOpt);
             bool denoise = parseResult.GetValue(denoiseOpt);
             string model = parseResult.GetValue(modelOpt) ?? "ggml-large-v3-turbo-q5_0.bin";
+            string? srtPathInput = parseResult.GetValue(srtOpt);
             string? outDir = parseResult.GetValue(outOpt);
             string formatArg = parseResult.GetValue(formatOpt) ?? "json,md";
 
@@ -180,7 +186,8 @@ public static class Program
                 Thresholds: new Thresholds(),
                 EnableDiarization: !noDiarization,
                 NumSpeakers: numSpeakers,
-                SubjectSpeaker: subjectSpeaker);
+                SubjectSpeaker: subjectSpeaker,
+                ImportedSrtPath: string.IsNullOrWhiteSpace(srtPathInput) ? null : Path.GetFullPath(srtPathInput));
 
             var pipeline = services.GetRequiredService<AnalysisPipeline>();
             var progress = new Progress<PipelineProgress>(p =>
