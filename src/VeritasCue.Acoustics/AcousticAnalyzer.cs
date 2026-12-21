@@ -180,6 +180,24 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
         CancellationToken cancellationToken)
     {
         float[] samples = WavReader.ReadMono16k(rawWavPath);
+
+        // Precompute waveform.bin and spectrogram PNG tiles once per job directory (SPEC §7 M7.5 item 1).
+        string? jobDir = Path.GetDirectoryName(rawWavPath);
+        if (!string.IsNullOrWhiteSpace(jobDir))
+        {
+            string waveformPath = Path.Combine(jobDir, WaveformGenerator.FileName);
+            if (!File.Exists(waveformPath))
+            {
+                WaveformGenerator.GenerateAndSave(samples, waveformPath);
+            }
+
+            string firstSpecTile = Path.Combine(jobDir, SpectrogramGenerator.GetTileFileName(0));
+            if (!File.Exists(firstSpecTile))
+            {
+                SpectrogramGenerator.GenerateTiles(samples, jobDir);
+            }
+        }
+
         return AnalyzeSamples(samples, transcript, settings, diarization, progress, cancellationToken);
     }
 }
