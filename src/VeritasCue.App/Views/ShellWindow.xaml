@@ -184,7 +184,28 @@
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
 
-          <vlc:VideoView x:Name="VlcVideoView" Grid.Row="0" Background="Black" />
+          <vlc:VideoView x:Name="VlcVideoView" Grid.Row="0" Background="Black">
+            <Grid VerticalAlignment="Bottom"
+                  HorizontalAlignment="Stretch"
+                  IsHitTestVisible="False"
+                  Margin="16,0,16,14"
+                  Visibility="{Binding IsCaptionOverlayVisible, Converter={StaticResource BoolToVis}}">
+              <Border Background="#CC0D1017"
+                      BorderBrush="#33FFFFFF"
+                      BorderThickness="1"
+                      CornerRadius="6"
+                      Padding="12,6"
+                      HorizontalAlignment="Center"
+                      MaxWidth="720">
+                <TextBlock TextWrapping="Wrap" TextAlignment="Center" FontSize="15" LineHeight="21">
+                  <Run Text="{Binding CaptionSpeakerPrefix}" Foreground="#72EFDD" FontWeight="SemiBold" />
+                  <Run Text="{Binding CaptionBeforeWord}" Foreground="#E6E9F0" />
+                  <Run Text="{Binding CaptionActiveWord}" Foreground="#111318" Background="#F9C74F" FontWeight="Bold" />
+                  <Run Text="{Binding CaptionAfterWord}" Foreground="#E6E9F0" />
+                </TextBlock>
+              </Border>
+            </Grid>
+          </vlc:VideoView>
 
           <Border Grid.Row="1" Background="#1A1D24" BorderBrush="#2C313C" BorderThickness="0,1,0,0" Padding="8,6">
             <DockPanel>
@@ -193,13 +214,45 @@
                       Command="{Binding Player.TogglePlayPauseCommand}"
                       IsEnabled="{Binding Player.HasMedia}"
                       Padding="12,4"
-                      Margin="0,0,10,0" />
-              <TextBlock DockPanel.Dock="Right"
-                         Text="{Binding Player.TimeDisplay}"
-                         VerticalAlignment="Center"
-                         FontFamily="Consolas"
-                         Foreground="#C8D0DF"
-                         Margin="10,0,4,0" />
+                      Margin="0,0,8,0" />
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                <Button Content="0.5×"
+                        Command="{Binding Player.SetPlaybackRateCommand}"
+                        CommandParameter="0.5"
+                        IsEnabled="{Binding Player.HasMedia}"
+                        Padding="6,3"
+                        FontSize="11"
+                        Margin="0,0,3,0"
+                        ToolTip="0.5× playback speed" />
+                <Button Content="0.75×"
+                        Command="{Binding Player.SetPlaybackRateCommand}"
+                        CommandParameter="0.75"
+                        IsEnabled="{Binding Player.HasMedia}"
+                        Padding="6,3"
+                        FontSize="11"
+                        Margin="0,0,3,0"
+                        ToolTip="0.75× playback speed" />
+                <Button Content="1×"
+                        Command="{Binding Player.SetPlaybackRateCommand}"
+                        CommandParameter="1.0"
+                        IsEnabled="{Binding Player.HasMedia}"
+                        Padding="6,3"
+                        FontSize="11"
+                        Margin="0,0,6,0"
+                        ToolTip="1× normal playback speed" />
+                <ToggleButton Content="CC"
+                              IsChecked="{Binding ShowCaptions, Mode=TwoWay}"
+                              Padding="7,3"
+                              FontSize="11"
+                              FontWeight="SemiBold"
+                              Margin="0,0,8,0"
+                              ToolTip="Toggle video captions overlay" />
+                <TextBlock Text="{Binding Player.TimeDisplay}"
+                           VerticalAlignment="Center"
+                           FontFamily="Consolas"
+                           Foreground="#C8D0DF"
+                           Margin="0,0,4,0" />
+              </StackPanel>
               <Slider Minimum="0"
                       Maximum="{Binding Player.DurationSec}"
                       Value="{Binding Player.PositionSec, Mode=OneWay}"
@@ -213,8 +266,137 @@
 
       <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" Background="Transparent" />
 
-      <!-- Right Panel: Cue Details + Speakers -->
+      <!-- Right Panel: Inspector + Cue Details + Speakers -->
       <TabControl Grid.Column="2" Background="#181B22" BorderBrush="#2C313C">
+        <TabItem Header="Inspector">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+            <StackPanel>
+              <!-- Speaker selector -->
+              <DockPanel Margin="0,0,0,10">
+                <TextBlock DockPanel.Dock="Left" Text="Speaker:" Foreground="#9AA4B8" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12" />
+                <ComboBox ItemsSource="{Binding Inspector.SpeakerOptions}"
+                          SelectedItem="{Binding Inspector.SelectedSpeaker, Mode=TwoWay}"
+                          DisplayMemberPath="DisplayName" />
+              </DockPanel>
+
+              <!-- Response-latency readout (M7.5 item 2) -->
+              <Border Background="#1F2430" BorderBrush="#313848" BorderThickness="1" CornerRadius="4" Padding="10,8" Margin="0,0,0,10">
+                <StackPanel>
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Left" Text="Wait before answer" Foreground="#9AA4B8" FontSize="11.5" VerticalAlignment="Center" />
+                    <TextBlock DockPanel.Dock="Right"
+                               Text="{Binding Inspector.LatencyDisplay}"
+                               FontSize="20"
+                               FontWeight="SemiBold"
+                               FontFamily="Consolas">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Foreground" Value="#6F7A90" />
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Inspector.IsLatencyAboveThreshold}" Value="True">
+                              <Setter Property="Foreground" Value="#4EA8DE" />
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </DockPanel>
+
+                  <ProgressBar Minimum="0"
+                               Maximum="1"
+                               Height="8"
+                               Margin="0,6,0,4"
+                               Value="{Binding Inspector.LatencyBarFraction, Mode=OneWay}"
+                               Background="#13161D"
+                               BorderBrush="#2C313C">
+                    <ProgressBar.Style>
+                      <Style TargetType="ProgressBar">
+                        <Setter Property="Foreground" Value="#5C6475" />
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding Inspector.IsLatencyAboveThreshold}" Value="True">
+                            <Setter Property="Foreground" Value="#4EA8DE" />
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </ProgressBar.Style>
+                  </ProgressBar>
+
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Left" Text="0 s" FontSize="10" Foreground="#6F7A90" />
+                    <TextBlock DockPanel.Dock="Right" Text="8 s" FontSize="10" Foreground="#6F7A90" />
+                    <TextBlock Text="{Binding Inspector.LatencySubtext}"
+                               FontSize="10.5"
+                               Foreground="#8D97AB"
+                               TextAlignment="Center"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="6,0" />
+                  </DockPanel>
+                </StackPanel>
+              </Border>
+
+              <!-- Live ±10 s Sparklines with dashed baseline (M7.5 item 3) -->
+              <DockPanel Margin="0,0,0,2">
+                <TextBlock DockPanel.Dock="Left" Text="Pitch (±10 s)" Foreground="#A0A8B8" FontSize="11.5" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Inspector.PitchReadout}" Foreground="#FF8C42" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold" />
+              </DockPanel>
+              <controls:SparklineControl Height="42"
+                                         Margin="0,0,0,8"
+                                         Points="{Binding Inspector.PitchPoints}"
+                                         PositionSec="{Binding Inspector.PositionSec}"
+                                         BaselineValue="{Binding Inspector.PitchBaseline}"
+                                         LineColorHex="#FF8C42"
+                                         MinValue="70"
+                                         MaxValue="360"
+                                         UnitSuffix=" Hz" />
+
+              <DockPanel Margin="0,0,0,2">
+                <TextBlock DockPanel.Dock="Left" Text="Level (±10 s)" Foreground="#A0A8B8" FontSize="11.5" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Inspector.LevelReadout}" Foreground="#72EFDD" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold" />
+              </DockPanel>
+              <controls:SparklineControl Height="42"
+                                         Margin="0,0,0,8"
+                                         Points="{Binding Inspector.LevelPoints}"
+                                         PositionSec="{Binding Inspector.PositionSec}"
+                                         BaselineValue="{Binding Inspector.LevelBaseline}"
+                                         LineColorHex="#72EFDD"
+                                         MinValue="-55"
+                                         MaxValue="0"
+                                         UnitSuffix=" dB" />
+
+              <DockPanel Margin="0,0,0,2">
+                <TextBlock DockPanel.Dock="Left" Text="Speech rate (±10 s)" Foreground="#A0A8B8" FontSize="11.5" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Inspector.RateReadout}" Foreground="#48BFE3" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold" />
+              </DockPanel>
+              <controls:SparklineControl Height="42"
+                                         Margin="0,0,0,10"
+                                         Points="{Binding Inspector.RatePoints}"
+                                         PositionSec="{Binding Inspector.PositionSec}"
+                                         BaselineValue="{Binding Inspector.RateBaseline}"
+                                         LineColorHex="#48BFE3"
+                                         MinValue="0"
+                                         MaxValue="9"
+                                         UnitSuffix=" syl/s" />
+
+              <!-- Current-turn filler & pause counters -->
+              <Border Background="#1F2430" BorderBrush="#313848" BorderThickness="1" CornerRadius="4" Padding="10,7">
+                <StackPanel>
+                  <TextBlock Text="{Binding Inspector.CurrentTurnLabel}" Foreground="#9AA4B8" FontSize="11" Margin="0,0,0,4" />
+                  <UniformGrid Columns="2">
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="Fillers in turn: " Foreground="#A0A8B8" FontSize="12" />
+                      <TextBlock Text="{Binding Inspector.CurrentTurnFillers}" Foreground="#F9C74F" FontWeight="SemiBold" FontFamily="Consolas" FontSize="12" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="Pauses in turn: " Foreground="#A0A8B8" FontSize="12" />
+                      <TextBlock Text="{Binding Inspector.CurrentTurnPauses}" Foreground="#4EA8DE" FontWeight="SemiBold" FontFamily="Consolas" FontSize="12" />
+                    </StackPanel>
+                  </UniformGrid>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
         <TabItem Header="Cue Details">
           <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12">
             <StackPanel>
@@ -399,21 +581,39 @@
       </TabControl>
     </Grid>
 
-    <!-- Timeline Row -->
-    <Border Grid.Row="5" Margin="8,4,8,4" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4">
-      <controls:TimelineControl x:Name="TimelineView"
-                                MinHeight="140"
-                                MaxHeight="210"
-                                DurationSec="{Binding Timeline.DurationSec}"
-                                PositionSec="{Binding Timeline.PositionSec}"
-                                Zoom="{Binding Timeline.Zoom, Mode=TwoWay}"
-                                ViewStartSec="{Binding Timeline.ViewStartSec, Mode=TwoWay}"
-                                Lanes="{Binding Timeline.Lanes}"
-                                Cues="{Binding Timeline.Cues}"
-                                SpeakerTurns="{Binding Timeline.SpeakerTurns}"
-                                SpeakerColors="{Binding Timeline.SpeakerColors}"
-                                SpeakerLabels="{Binding Timeline.SpeakerLabels}"
-                                SelectedCue="{Binding Timeline.SelectedCue, Mode=TwoWay}" />
+    <!-- NLE Multi-Track Timeline Row (M7.5 item 1) -->
+    <Border Grid.Row="5" Margin="8,4,8,4" Background="#14171D" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4">
+      <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Background="#1B1F27" Margin="0,0,0,1">
+          <TextBlock DockPanel.Dock="Left" Text="Timeline" FontWeight="SemiBold" FontSize="11.5" Foreground="#C8D0DF" VerticalAlignment="Center" Margin="8,3" />
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,2">
+            <TextBlock Text="{Binding Timeline.VisibleWindowText}" Foreground="#8D97AB" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <Button Content="−" Command="{Binding Timeline.ZoomOutCommand}" Padding="7,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom out" />
+            <Button Content="+" Command="{Binding Timeline.ZoomInCommand}" Padding="7,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom in" />
+            <Button Content="5 s" Command="{Binding Timeline.ZoomFiveSecondsCommand}" Padding="6,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom to 5 s window" />
+            <Button Content="Fit" Command="{Binding Timeline.ZoomFitCommand}" Padding="6,1" FontSize="11" ToolTip="Fit full recording" />
+          </StackPanel>
+        </DockPanel>
+        <ScrollViewer MaxHeight="260" MinHeight="165" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <controls:TimelineControl x:Name="TimelineView"
+                                    DurationSec="{Binding Timeline.DurationSec}"
+                                    PositionSec="{Binding Timeline.PositionSec}"
+                                    Zoom="{Binding Timeline.Zoom, Mode=TwoWay}"
+                                    ViewStartSec="{Binding Timeline.ViewStartSec, Mode=TwoWay}"
+                                    Lanes="{Binding Timeline.Lanes}"
+                                    Cues="{Binding Timeline.Cues}"
+                                    Speakers="{Binding Timeline.Speakers}"
+                                    SubjectSpeaker="{Binding Timeline.SubjectSpeaker}"
+                                    SpeakerTurns="{Binding Timeline.SpeakerTurns}"
+                                    Segments="{Binding Timeline.Segments}"
+                                    AcousticWindows="{Binding Timeline.AcousticWindows}"
+                                    Waveform="{Binding Timeline.Waveform}"
+                                    SpectrogramTiles="{Binding Timeline.SpectrogramTiles}"
+                                    SpeakerColors="{Binding Timeline.SpeakerColors}"
+                                    SpeakerLabels="{Binding Timeline.SpeakerLabels}"
+                                    SelectedCue="{Binding Timeline.SelectedCue, Mode=TwoWay}" />
+        </ScrollViewer>
+      </DockPanel>
     </Border>
 
     <!-- Transcript DataGrid (Virtualized) -->

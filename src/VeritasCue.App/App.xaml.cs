@@ -77,6 +77,7 @@ public partial class App : Application
             builder.Services.AddSingleton<TranscriptViewModel>();
             builder.Services.AddSingleton<CueDetailViewModel>();
             builder.Services.AddSingleton<SpeakersViewModel>();
+            builder.Services.AddSingleton<InspectorViewModel>();
             builder.Services.AddSingleton<ShellViewModel>();
             builder.Services.AddSingleton<ShellWindow>();
 

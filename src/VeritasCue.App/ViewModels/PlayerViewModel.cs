@@ -38,6 +38,39 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private string _timeDisplay = "00:00.0 / 00:00.0";
 
+    [ObservableProperty]
+    private float _playbackRate = 1.0f;
+
+    public bool IsHalfSpeed => Math.Abs(PlaybackRate - 0.5f) < 0.01f;
+    public bool IsThreeQuarterSpeed => Math.Abs(PlaybackRate - 0.75f) < 0.01f;
+    public bool IsNormalSpeed => Math.Abs(PlaybackRate - 1.0f) < 0.01f;
+
+    partial void OnPlaybackRateChanged(float value)
+    {
+        OnPropertyChanged(nameof(IsHalfSpeed));
+        OnPropertyChanged(nameof(IsThreeQuarterSpeed));
+        OnPropertyChanged(nameof(IsNormalSpeed));
+    }
+
+    [RelayCommand]
+    public void SetPlaybackRate(object? rateParameter)
+    {
+        float rate = rateParameter switch
+        {
+            float f => f,
+            double d => (float)d,
+            string s when float.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, out float parsed) => parsed,
+            _ => 1.0f,
+        };
+
+        rate = Math.Clamp(rate, 0.5f, 1.0f);
+        PlaybackRate = rate;
+        if (HasMedia)
+        {
+            _mediaPlayer.SetRate(rate);
+        }
+    }
+
     public event Action<double>? PositionUpdated;
 
     public PlayerViewModel()
@@ -150,11 +183,17 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         bool pauseAfter = _pauseAfterSeekRender;
         _pauseAfterSeekRender = false;
 
-        if (seekMs >= 0 || pauseAfter)
+        if (seekMs >= 0 || pauseAfter || Math.Abs(PlaybackRate - 1.0f) > 0.01f)
         {
+            float targetRate = PlaybackRate;
             // Never call LibVLC methods directly on its own event thread.
             Task.Run(async () =>
             {
+                if (Math.Abs(targetRate - 1.0f) > 0.01f)
+                {
+                    _mediaPlayer.SetRate(targetRate);
+                }
+
                 if (seekMs >= 0)
                 {
                     _mediaPlayer.Time = seekMs;

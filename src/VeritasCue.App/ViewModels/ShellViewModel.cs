@@ -4,6 +4,7 @@ using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Options;
+using VeritasCue.Acoustics;
 using VeritasCue.App.Converters;
 using VeritasCue.App.Services;
 using VeritasCue.Core.Abstractions;
@@ -43,6 +44,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public TranscriptViewModel Transcript { get; }
     public CueDetailViewModel CueDetail { get; }
     public SpeakersViewModel Speakers { get; }
+    public InspectorViewModel Inspector { get; }
 
     public IReadOnlyList<LanguageMode> LanguageModes { get; } = Enum.GetValues<LanguageMode>();
 
@@ -56,6 +58,25 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string? _errorMessage;
     [ObservableProperty] private string? _errorDetails;
     [ObservableProperty] private string _qualityBanner = string.Empty;
+
+    // Captions overlay state (SPEC §7 M7.5 item 4 — rendered in VideoView.Content)
+    [ObservableProperty] private bool _showCaptions = true;
+    [ObservableProperty] private string _captionSpeakerPrefix = string.Empty;
+    [ObservableProperty] private string _captionBeforeWord = string.Empty;
+    [ObservableProperty] private string _captionActiveWord = string.Empty;
+    [ObservableProperty] private string _captionAfterWord = string.Empty;
+    [ObservableProperty] private bool _hasActiveCaption;
+
+    public bool IsCaptionOverlayVisible => ShowCaptions && HasActiveCaption;
+
+    partial void OnShowCaptionsChanged(bool value) => OnPropertyChanged(nameof(IsCaptionOverlayVisible));
+    partial void OnHasActiveCaptionChanged(bool value) => OnPropertyChanged(nameof(IsCaptionOverlayVisible));
+
+    [RelayCommand]
+    private void ToggleCaptions()
+    {
+        ShowCaptions = !ShowCaptions;
+    }
 
     public event Action? OpenSettingsRequested;
 
@@ -71,7 +92,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         TimelineViewModel timeline,
         TranscriptViewModel transcript,
         CueDetailViewModel cueDetail,
-        SpeakersViewModel speakers)
+        SpeakersViewModel speakers,
+        InspectorViewModel inspector)
     {
         _pipeline = pipeline;
         _jobStore = jobStore;
@@ -86,6 +108,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Transcript = transcript;
         CueDetail = cueDetail;
         Speakers = speakers;
+        Inspector = inspector;
 
         _appSettings = _settingsStore.Load();
         ApplyAppSettingsToUi(_appSettings);
@@ -94,6 +117,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             Timeline.PositionSec = sec;
             Transcript.UpdateCurrentTime(sec);
+            Inspector.UpdateAtTime(sec);
+            UpdateCaptionsAtTime(sec);
         };
 
         Timeline.PropertyChanged += (_, e) =>
@@ -764,6 +789,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Transcript.RefreshSpeakerLabels(labelMap, subject);
         Timeline.UpdateSpeakerLabels(labelMap);
         CueDetail.SetSpeakerLabels(labelMap);
+        Inspector.RefreshSpeakerLabels(labelMap);
+        UpdateCaptionsAtTime(Player.PositionSec);
         if (!string.IsNullOrWhiteSpace(subject))
         {
             Speakers.RefreshStatusLabels(subject, overlapSec);
@@ -882,8 +909,12 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         Timeline.LoadFromReport(report, speakerColors);
         Transcript.LoadFromReport(report, speakerColors);
+        Inspector.LoadFromReport(report);
         CueDetail.SetSpeakerLabels(speakerLabels);
         CueDetail.SelectedCue = report.Cues.Count > 0 ? report.Cues[0] : null;
+        UpdateCaptionsAtTime(0.0);
+
+        LoadAudioVisualsInBackground(report);
 
         if (!sameMedia && !string.IsNullOrWhiteSpace(report.Source.LocalPath) && File.Exists(report.Source.LocalPath))
         {
@@ -936,6 +967,154 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             "VeritasCue",
             "logs");
         return $"{detail}\n\nLog directory: {logDir}";
+    }
+
+    private void UpdateCaptionsAtTime(double sec)
+    {
+        if (_currentReport is null || _currentReport.Transcript.Segments.Count == 0)
+        {
+            HasActiveCaption = false;
+            return;
+        }
+
+        IReadOnlyList<TranscriptSegment> segs = _currentReport.Transcript.Segments;
+        TranscriptSegment? active = null;
+        int lo = 0;
+        int hi = segs.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) / 2);
+            TranscriptSegment s = segs[mid];
+            if (sec < s.StartSec)
+            {
+                hi = mid - 1;
+            }
+            else if (sec > s.EndSec + 0.12)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                active = s;
+                break;
+            }
+        }
+
+        if (active is null || string.IsNullOrWhiteSpace(active.Text))
+        {
+            HasActiveCaption = false;
+            return;
+        }
+
+        string prefix = string.Empty;
+        if (!string.IsNullOrWhiteSpace(active.Speaker))
+        {
+            IReadOnlyDictionary<string, string?> labels = Speakers.GetLabelMap();
+            string spkDisplay = labels.TryGetValue(active.Speaker, out string? custom) && !string.IsNullOrWhiteSpace(custom)
+                ? custom.Trim()
+                : active.Speaker;
+            prefix = $"{spkDisplay}: ";
+        }
+
+        CaptionSpeakerPrefix = prefix;
+
+        if (active.Words.Count == 0)
+        {
+            CaptionBeforeWord = active.Text;
+            CaptionActiveWord = string.Empty;
+            CaptionAfterWord = string.Empty;
+            HasActiveCaption = true;
+            return;
+        }
+
+        int activeIdx = -1;
+        for (int i = 0; i < active.Words.Count; i++)
+        {
+            TranscriptWord w = active.Words[i];
+            if (sec >= w.StartSec - 0.03 && sec <= w.EndSec + 0.08)
+            {
+                activeIdx = i;
+                break;
+            }
+
+            if (sec >= w.StartSec)
+            {
+                activeIdx = i;
+            }
+        }
+
+        if (activeIdx < 0)
+        {
+            CaptionBeforeWord = string.Join(" ", active.Words.Select(w => w.Text));
+            CaptionActiveWord = string.Empty;
+            CaptionAfterWord = string.Empty;
+        }
+        else
+        {
+            string before = activeIdx > 0
+                ? string.Join(" ", active.Words.Take(activeIdx).Select(w => w.Text)) + " "
+                : string.Empty;
+            string current = active.Words[activeIdx].Text;
+            string after = activeIdx + 1 < active.Words.Count
+                ? " " + string.Join(" ", active.Words.Skip(activeIdx + 1).Select(w => w.Text))
+                : string.Empty;
+
+            CaptionBeforeWord = before;
+            CaptionActiveWord = current;
+            CaptionAfterWord = after;
+        }
+
+        HasActiveCaption = true;
+    }
+
+    private void LoadAudioVisualsInBackground(AnalysisReport report)
+    {
+        string? jobDir = !string.IsNullOrWhiteSpace(_currentJobId)
+            ? _jobStore.GetJobDirectory(_currentJobId)
+            : (!string.IsNullOrWhiteSpace(_currentExternalReportPath) ? Path.GetDirectoryName(_currentExternalReportPath) : null);
+
+        if (string.IsNullOrWhiteSpace(jobDir) || !Directory.Exists(jobDir))
+        {
+            return;
+        }
+
+        double duration = report.Probe.DurationSec;
+        AnalysisReport targetReport = report;
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string wfPath = Path.Combine(jobDir, WaveformGenerator.FileName);
+                string wavPath = Path.Combine(jobDir, AnalysisPipeline.RawWavArtifact);
+
+                WaveformData? wf = WaveformGenerator.TryLoad(wfPath);
+                IReadOnlyList<SpectrogramTileInfo> tiles = SpectrogramGenerator.FindExistingTiles(jobDir, duration);
+
+                if ((wf is null || tiles.Count == 0) && File.Exists(wavPath))
+                {
+                    float[] samples = WavReader.ReadMono16k(wavPath);
+                    wf ??= WaveformGenerator.GenerateAndSave(samples, wfPath);
+                    if (tiles.Count == 0)
+                    {
+                        tiles = SpectrogramGenerator.GenerateTiles(samples, jobDir);
+                    }
+                }
+
+                dispatcher?.BeginInvoke(() =>
+                {
+                    if (ReferenceEquals(_currentReport, targetReport))
+                    {
+                        Timeline.SetAudioVisuals(wf, tiles);
+                    }
+                });
+            }
+            catch
+            {
+                // Best-effort visualization load; timeline still works without waveform/spectrogram.
+            }
+        });
     }
 
     public async Task ShutdownAsync()

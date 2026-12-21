@@ -1,8 +1,11 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using VeritasCue.Acoustics;
 using VeritasCue.App.Converters;
 using VeritasCue.Core.Diarization;
 using VeritasCue.Core.Models;
@@ -10,24 +13,38 @@ using VeritasCue.Core.Models;
 namespace VeritasCue.App.Controls;
 
 /// <summary>
-/// Custom <see cref="FrameworkElement"/> rendering speaker turns (with overlap hatching),
-/// multi-lane cue bars (SPEC §3.4 colors and severity opacities), time ruler, playhead,
-/// click-to-seek, mouse-wheel zoom, speaker-turn context menu, and hover tooltips.
+/// NLE-style multi-track timeline control (SPEC §7 M7.5 item 1):
+/// per-speaker tracks with word blocks &amp; overlap hatching, precomputed waveform track (<c>waveform.bin</c>),
+/// precomputed spectrogram PNG tiles with overlaid F0 contour, and cue tracks with short-text chips
+/// collapsing cleanly to colour bars when narrow. Virtualized for ≥ 30 fps on 1-hour jobs.
 /// </summary>
 public sealed class TimelineControl : FrameworkElement
 {
-    private const double LabelColumnWidth = 96.0;
+    private const double LabelColumnWidth = 112.0;
     private const double RulerHeight = 20.0;
-    private const double SpeakerLaneHeight = 16.0;
+    private const double SpeakerTrackHeight = 24.0;
+    private const double WaveformTrackHeight = 36.0;
+    private const double SpectrogramTrackHeight = 52.0;
     private const double CueLaneHeight = 22.0;
     private const double LaneGap = 3.0;
+    private const double MinVisibleWindowSec = 5.0;
+    private const int MaxCachedTiles = 8;
 
     private static readonly DrawingBrush OverlapHatchBrush = CreateOverlapHatchBrush();
+    private static readonly Dictionary<string, SolidColorBrush> BrushCache = new(StringComparer.Ordinal);
+    private static readonly Typeface UiTypeface = new("Segoe UI");
+    private static readonly Typeface BoldTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+
+    private readonly Dictionary<string, BitmapImage> _tileCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _tileCacheOrder = new();
 
     private readonly List<(Rect Bounds, Cue Cue)> _hitRects = [];
     private readonly List<(Rect Bounds, SpeakerTurn Turn)> _turnHitRects = [];
     private readonly List<(Rect Bounds, TimeRange Range)> _overlapHitRects = [];
     private readonly ToolTip _hoverTip = new();
+
+    private IReadOnlyList<TimeRange> _cachedOverlaps = [];
+    private IReadOnlyList<SpeakerTurn>? _cachedOverlapSource;
 
     public static readonly DependencyProperty DurationSecProperty = DependencyProperty.Register(
         nameof(DurationSec), typeof(double), typeof(TimelineControl),
@@ -39,11 +56,11 @@ public sealed class TimelineControl : FrameworkElement
 
     public static readonly DependencyProperty ZoomProperty = DependencyProperty.Register(
         nameof(Zoom), typeof(double), typeof(TimelineControl),
-        new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.BindsTwoWayByDefault));
 
     public static readonly DependencyProperty ViewStartSecProperty = DependencyProperty.Register(
         nameof(ViewStartSec), typeof(double), typeof(TimelineControl),
-        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.BindsTwoWayByDefault));
 
     public static readonly DependencyProperty LanesProperty = DependencyProperty.Register(
         nameof(Lanes), typeof(IReadOnlyList<TimelineLane>), typeof(TimelineControl),
@@ -53,8 +70,32 @@ public sealed class TimelineControl : FrameworkElement
         nameof(Cues), typeof(IReadOnlyList<Cue>), typeof(TimelineControl),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty SpeakersProperty = DependencyProperty.Register(
+        nameof(Speakers), typeof(IReadOnlyList<SpeakerInfo>), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public static readonly DependencyProperty SubjectSpeakerProperty = DependencyProperty.Register(
+        nameof(SubjectSpeaker), typeof(string), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
     public static readonly DependencyProperty SpeakerTurnsProperty = DependencyProperty.Register(
         nameof(SpeakerTurns), typeof(IReadOnlyList<SpeakerTurn>), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public static readonly DependencyProperty SegmentsProperty = DependencyProperty.Register(
+        nameof(Segments), typeof(IReadOnlyList<TranscriptSegment>), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty AcousticWindowsProperty = DependencyProperty.Register(
+        nameof(AcousticWindows), typeof(IReadOnlyList<AcousticFrameSummary>), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty WaveformProperty = DependencyProperty.Register(
+        nameof(Waveform), typeof(WaveformData), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public static readonly DependencyProperty SpectrogramTilesProperty = DependencyProperty.Register(
+        nameof(SpectrogramTiles), typeof(IReadOnlyList<SpectrogramTileInfo>), typeof(TimelineControl),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.AffectsMeasure));
 
     public static readonly DependencyProperty SpeakerColorsProperty = DependencyProperty.Register(
@@ -81,74 +122,42 @@ public sealed class TimelineControl : FrameworkElement
         _hoverTip.Visibility = Visibility.Collapsed;
     }
 
-    public double DurationSec
-    {
-        get => (double)GetValue(DurationSecProperty);
-        set => SetValue(DurationSecProperty, value);
-    }
+    public double DurationSec { get => (double)GetValue(DurationSecProperty); set => SetValue(DurationSecProperty, value); }
+    public double PositionSec { get => (double)GetValue(PositionSecProperty); set => SetValue(PositionSecProperty, value); }
+    public double Zoom { get => (double)GetValue(ZoomProperty); set => SetValue(ZoomProperty, value); }
+    public double ViewStartSec { get => (double)GetValue(ViewStartSecProperty); set => SetValue(ViewStartSecProperty, value); }
+    public IReadOnlyList<TimelineLane>? Lanes { get => (IReadOnlyList<TimelineLane>?)GetValue(LanesProperty); set => SetValue(LanesProperty, value); }
+    public IReadOnlyList<Cue>? Cues { get => (IReadOnlyList<Cue>?)GetValue(CuesProperty); set => SetValue(CuesProperty, value); }
+    public IReadOnlyList<SpeakerInfo>? Speakers { get => (IReadOnlyList<SpeakerInfo>?)GetValue(SpeakersProperty); set => SetValue(SpeakersProperty, value); }
+    public string? SubjectSpeaker { get => (string?)GetValue(SubjectSpeakerProperty); set => SetValue(SubjectSpeakerProperty, value); }
+    public IReadOnlyList<SpeakerTurn>? SpeakerTurns { get => (IReadOnlyList<SpeakerTurn>?)GetValue(SpeakerTurnsProperty); set => SetValue(SpeakerTurnsProperty, value); }
+    public IReadOnlyList<TranscriptSegment>? Segments { get => (IReadOnlyList<TranscriptSegment>?)GetValue(SegmentsProperty); set => SetValue(SegmentsProperty, value); }
+    public IReadOnlyList<AcousticFrameSummary>? AcousticWindows { get => (IReadOnlyList<AcousticFrameSummary>?)GetValue(AcousticWindowsProperty); set => SetValue(AcousticWindowsProperty, value); }
+    public WaveformData? Waveform { get => (WaveformData?)GetValue(WaveformProperty); set => SetValue(WaveformProperty, value); }
+    public IReadOnlyList<SpectrogramTileInfo>? SpectrogramTiles { get => (IReadOnlyList<SpectrogramTileInfo>?)GetValue(SpectrogramTilesProperty); set => SetValue(SpectrogramTilesProperty, value); }
+    public IReadOnlyDictionary<string, string>? SpeakerColors { get => (IReadOnlyDictionary<string, string>?)GetValue(SpeakerColorsProperty); set => SetValue(SpeakerColorsProperty, value); }
+    public IReadOnlyDictionary<string, string?>? SpeakerLabels { get => (IReadOnlyDictionary<string, string?>?)GetValue(SpeakerLabelsProperty); set => SetValue(SpeakerLabelsProperty, value); }
+    public Cue? SelectedCue { get => (Cue?)GetValue(SelectedCueProperty); set => SetValue(SelectedCueProperty, value); }
 
-    public double PositionSec
-    {
-        get => (double)GetValue(PositionSecProperty);
-        set => SetValue(PositionSecProperty, value);
-    }
-
-    public double Zoom
-    {
-        get => (double)GetValue(ZoomProperty);
-        set => SetValue(ZoomProperty, value);
-    }
-
-    public double ViewStartSec
-    {
-        get => (double)GetValue(ViewStartSecProperty);
-        set => SetValue(ViewStartSecProperty, value);
-    }
-
-    public IReadOnlyList<TimelineLane>? Lanes
-    {
-        get => (IReadOnlyList<TimelineLane>?)GetValue(LanesProperty);
-        set => SetValue(LanesProperty, value);
-    }
-
-    public IReadOnlyList<Cue>? Cues
-    {
-        get => (IReadOnlyList<Cue>?)GetValue(CuesProperty);
-        set => SetValue(CuesProperty, value);
-    }
-
-    public IReadOnlyList<SpeakerTurn>? SpeakerTurns
-    {
-        get => (IReadOnlyList<SpeakerTurn>?)GetValue(SpeakerTurnsProperty);
-        set => SetValue(SpeakerTurnsProperty, value);
-    }
-
-    public IReadOnlyDictionary<string, string>? SpeakerColors
-    {
-        get => (IReadOnlyDictionary<string, string>?)GetValue(SpeakerColorsProperty);
-        set => SetValue(SpeakerColorsProperty, value);
-    }
-
-    public IReadOnlyDictionary<string, string?>? SpeakerLabels
-    {
-        get => (IReadOnlyDictionary<string, string?>?)GetValue(SpeakerLabelsProperty);
-        set => SetValue(SpeakerLabelsProperty, value);
-    }
-
-    public Cue? SelectedCue
-    {
-        get => (Cue?)GetValue(SelectedCueProperty);
-        set => SetValue(SelectedCueProperty, value);
-    }
+    private double MaxZoom => DurationSec > MinVisibleWindowSec
+        ? Math.Max(1.0, DurationSec / MinVisibleWindowSec)
+        : 1.0;
 
     protected override Size MeasureOverride(Size availableSize)
     {
+        int speakerTrackCount = GetOrderedSpeakerIds().Count;
         int laneCount = Lanes?.Count ?? 5;
-        bool hasSpeakers = SpeakerTurns is { Count: > 0 };
-        double height = RulerHeight + (hasSpeakers ? SpeakerLaneHeight + LaneGap : 0.0) +
+        bool hasWaveform = Waveform is { PeakCount: > 0 };
+        bool hasSpec = SpectrogramTiles is { Count: > 0 } || AcousticWindows is { Count: > 0 };
+
+        double height = RulerHeight + 4.0 +
+                        (speakerTrackCount * (SpeakerTrackHeight + LaneGap)) +
+                        (hasWaveform ? WaveformTrackHeight + LaneGap : 0.0) +
+                        (hasSpec ? SpectrogramTrackHeight + LaneGap : 0.0) +
                         (laneCount * (CueLaneHeight + LaneGap)) + 8.0;
-        double width = double.IsInfinity(availableSize.Width) ? 600.0 : availableSize.Width;
-        return new Size(width, Math.Max(120.0, height));
+
+        double width = double.IsInfinity(availableSize.Width) ? 700.0 : availableSize.Width;
+        return new Size(width, Math.Max(160.0, height));
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -166,28 +175,28 @@ public sealed class TimelineControl : FrameworkElement
         }
 
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        var typeface = new Typeface("Segoe UI");
 
         // Background
-        dc.DrawRectangle(CreateBrush("#181A1F"), null, new Rect(0, 0, width, height));
-        dc.DrawRectangle(CreateBrush("#1F2229"), null, new Rect(0, 0, LabelColumnWidth, height));
+        dc.DrawRectangle(GetBrush("#14171D"), null, new Rect(0, 0, width, height));
+        dc.DrawRectangle(GetBrush("#1D2028"), null, new Rect(0, 0, LabelColumnWidth, height));
 
         double trackWidth = width - LabelColumnWidth - 8.0;
         double duration = Math.Max(1.0, DurationSec);
-        double zoom = Math.Clamp(Zoom, 1.0, 20.0);
+        double zoom = Math.Clamp(Zoom, 1.0, MaxZoom);
         double visibleDur = duration / zoom;
         double viewStart = Math.Clamp(ViewStartSec, 0.0, Math.Max(0.0, duration - visibleDur));
         double viewEnd = viewStart + visibleDur;
 
         double TimeToX(double sec) => LabelColumnWidth + ((sec - viewStart) / visibleDur) * trackWidth;
 
-        // Ruler
-        var rulerPen = new Pen(CreateBrush("#343944"), 1.0);
+        // 1. Time Ruler (mm:ss.f)
+        var rulerPen = new Pen(GetBrush("#343944"), 1.0);
+        rulerPen.Freeze();
         dc.DrawLine(rulerPen, new Point(0, RulerHeight), new Point(width, RulerHeight));
 
         double tickStep = ChooseTickStep(visibleDur);
         double firstTick = Math.Ceiling(viewStart / tickStep) * tickStep;
-        Brush textBrush = CreateBrush("#A0A8B8");
+        Brush rulerTextBrush = GetBrush("#A0A8B8");
         for (double t = firstTick; t <= viewEnd + 1e-6; t += tickStep)
         {
             double x = TimeToX(t);
@@ -196,78 +205,315 @@ public sealed class TimelineControl : FrameworkElement
                 SecondsToTimestampConverter.Format(t),
                 CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight,
-                typeface,
+                UiTypeface,
                 10.0,
-                textBrush,
+                rulerTextBrush,
                 dpi);
             dc.DrawText(ft, new Point(x + 2, 3));
         }
 
         double y = RulerHeight + 3.0;
 
-        // Thin Speakers lane (SPEC §7 M7 item 5)
-        if (SpeakerTurns is { Count: > 0 } turns)
+        // 2. Per-speaker tracks with word blocks & overlap hatching
+        List<string> speakerIds = GetOrderedSpeakerIds();
+        if (speakerIds.Count > 0)
         {
-            DrawLaneLabel(dc, "Speakers", y, SpeakerLaneHeight, typeface, textBrush, dpi);
-            dc.DrawRectangle(CreateBrush("#20242C"), null, new Rect(LabelColumnWidth, y, trackWidth, SpeakerLaneHeight));
+            IReadOnlyList<TimeRange> overlaps = GetOverlaps();
+            IReadOnlyList<TranscriptSegment> segments = Segments ?? [];
+            int firstSegIdx = FindFirstSegmentIndex(segments, viewStart);
 
-            foreach (SpeakerTurn turn in turns)
+            Pen wordBorderPen = new(GetBrush("#0E1015", 0.55), 0.75);
+            wordBorderPen.Freeze();
+            Pen overlapBorder = new(GetBrush("#F9C74F", 0.85), 1.0);
+            overlapBorder.Freeze();
+            Brush wordTextBrush = GetBrush("#F2F5FA");
+
+            foreach (string spkId in speakerIds)
             {
-                if (turn.EndSec < viewStart || turn.StartSec > viewEnd)
-                {
-                    continue;
-                }
-
-                double x1 = Math.Max(LabelColumnWidth, TimeToX(turn.StartSec));
-                double x2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(turn.EndSec));
-                if (x2 - x1 < 1.5)
-                {
-                    x2 = x1 + 1.5;
-                }
-
-                string hex = SpeakerColors is not null && SpeakerColors.TryGetValue(turn.Speaker, out string? c)
+                bool isSubject = string.Equals(spkId, SubjectSpeaker, StringComparison.Ordinal);
+                string hex = SpeakerColors is not null && SpeakerColors.TryGetValue(spkId, out string? c)
                     ? c
                     : "#5C7CFA";
-                var turnRect = new Rect(x1, y + 2, x2 - x1, SpeakerLaneHeight - 4);
-                dc.DrawRectangle(CreateBrush(hex, 0.78), null, turnRect);
-                _turnHitRects.Add((turnRect, turn));
-            }
 
-            // Draw diagonal hatching over overlapping speech intervals (M7.1 item 9)
-            IReadOnlyList<TimeRange> overlaps = InterruptionCounter.ComputeOverlapIntervals(turns);
-            Pen overlapBorder = new(CreateBrush("#F9C74F", 0.85), 1.0);
-            overlapBorder.Freeze();
-            foreach (TimeRange ov in overlaps)
-            {
-                if (ov.EndSec < viewStart || ov.StartSec > viewEnd)
+                // Label column
+                if (isSubject)
                 {
-                    continue;
+                    dc.DrawRectangle(GetBrush("#1B2E24"), null, new Rect(0, y, LabelColumnWidth, SpeakerTrackHeight));
                 }
 
-                double ox1 = Math.Max(LabelColumnWidth, TimeToX(ov.StartSec));
-                double ox2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(ov.EndSec));
-                if (ox2 - ox1 < 2.0)
+                string display = FormatShortSpeakerLabel(spkId, isSubject);
+                DrawLaneLabel(
+                    dc,
+                    display,
+                    y,
+                    SpeakerTrackHeight,
+                    isSubject ? BoldTypeface : UiTypeface,
+                    isSubject ? GetBrush("#69DB7C") : GetBrush("#CFD6E3"),
+                    dpi);
+
+                // Track background
+                dc.DrawRectangle(
+                    GetBrush(isSubject ? "#192420" : "#1C2028"),
+                    null,
+                    new Rect(LabelColumnWidth, y, trackWidth, SpeakerTrackHeight));
+
+                // Speaker turn clips
+                if (SpeakerTurns is { Count: > 0 } turns)
                 {
-                    ox2 = ox1 + 2.0;
+                    Brush turnFill = GetBrush(hex, isSubject ? 0.42 : 0.28);
+                    Pen turnBorder = new(GetBrush(hex, 0.85), 1.0);
+                    turnBorder.Freeze();
+
+                    foreach (SpeakerTurn turn in turns)
+                    {
+                        if (!string.Equals(turn.Speaker, spkId, StringComparison.Ordinal) ||
+                            turn.EndSec < viewStart || turn.StartSec > viewEnd)
+                        {
+                            continue;
+                        }
+
+                        double x1 = Math.Max(LabelColumnWidth, TimeToX(turn.StartSec));
+                        double x2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(turn.EndSec));
+                        if (x2 - x1 < 2.0)
+                        {
+                            x2 = Math.Min(LabelColumnWidth + trackWidth, x1 + 2.0);
+                        }
+
+                        var turnRect = new Rect(x1, y + 2, x2 - x1, SpeakerTrackHeight - 4);
+                        dc.DrawRoundedRectangle(turnFill, turnBorder, turnRect, 2.0, 2.0);
+                        _turnHitRects.Add((turnRect, turn));
+                    }
                 }
 
-                var ovRect = new Rect(ox1, y + 1, ox2 - ox1, SpeakerLaneHeight - 2);
-                dc.DrawRectangle(OverlapHatchBrush, overlapBorder, ovRect);
-                _overlapHitRects.Add((ovRect, ov));
-            }
+                // Word blocks inside this speaker's track (binary-searched to visible window)
+                Brush wordFill = GetBrush(hex, isSubject ? 0.65 : 0.48);
+                for (int sIdx = firstSegIdx; sIdx < segments.Count; sIdx++)
+                {
+                    TranscriptSegment seg = segments[sIdx];
+                    if (seg.StartSec > viewEnd)
+                    {
+                        break;
+                    }
 
-            y += SpeakerLaneHeight + LaneGap;
+                    string segSpk = seg.Speaker ?? "S1";
+                    if (!string.Equals(segSpk, spkId, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    foreach (TranscriptWord w in seg.Words)
+                    {
+                        if (w.EndSec < viewStart)
+                        {
+                            continue;
+                        }
+
+                        if (w.StartSec > viewEnd)
+                        {
+                            break;
+                        }
+
+                        double wx1 = Math.Max(LabelColumnWidth, TimeToX(w.StartSec));
+                        double wx2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(w.EndSec));
+                        double wWidth = wx2 - wx1;
+                        if (wWidth < 1.2)
+                        {
+                            continue;
+                        }
+
+                        var wordRect = new Rect(wx1, y + 3, wWidth, SpeakerTrackHeight - 6);
+                        dc.DrawRectangle(wordFill, wWidth >= 4.0 ? wordBorderPen : null, wordRect);
+
+                        if (wWidth >= 26.0)
+                        {
+                            var ft = new FormattedText(
+                                w.Text,
+                                CultureInfo.InvariantCulture,
+                                FlowDirection.LeftToRight,
+                                UiTypeface,
+                                9.5,
+                                wordTextBrush,
+                                dpi)
+                            {
+                                MaxTextWidth = Math.Max(4.0, wWidth - 4.0),
+                                MaxLineCount = 1,
+                                Trimming = TextTrimming.CharacterEllipsis,
+                            };
+                            dc.DrawText(ft, new Point(wx1 + 2, y + ((SpeakerTrackHeight - ft.Height) * 0.5)));
+                        }
+                    }
+                }
+
+                // Overlap hatching on this speaker track
+                foreach (TimeRange ov in overlaps)
+                {
+                    if (ov.EndSec < viewStart || ov.StartSec > viewEnd)
+                    {
+                        continue;
+                    }
+
+                    double ox1 = Math.Max(LabelColumnWidth, TimeToX(ov.StartSec));
+                    double ox2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(ov.EndSec));
+                    if (ox2 - ox1 < 2.0)
+                    {
+                        ox2 = ox1 + 2.0;
+                    }
+
+                    var ovRect = new Rect(ox1, y + 1, ox2 - ox1, SpeakerTrackHeight - 2);
+                    dc.DrawRectangle(OverlapHatchBrush, overlapBorder, ovRect);
+                    _overlapHitRects.Add((ovRect, ov));
+                }
+
+                y += SpeakerTrackHeight + LaneGap;
+            }
         }
 
-        // Cue lanes
+        // 3. Waveform track (precomputed waveform.bin, 200 peaks/s)
+        if (Waveform is { PeakCount: > 0 } wf)
+        {
+            DrawLaneLabel(dc, "Waveform", y, WaveformTrackHeight, UiTypeface, GetBrush("#9AA4B8"), dpi);
+            dc.DrawRectangle(GetBrush("#12151C"), null, new Rect(LabelColumnWidth, y, trackWidth, WaveformTrackHeight));
+
+            double midY = y + (WaveformTrackHeight * 0.5);
+            double halfH = (WaveformTrackHeight * 0.5) - 2.0;
+
+            Pen centerPen = new(GetBrush("#272C38"), 1.0);
+            centerPen.Freeze();
+            dc.DrawLine(centerPen, new Point(LabelColumnWidth, midY), new Point(LabelColumnWidth + trackWidth, midY));
+
+            Pen wavePen = new(GetBrush("#56CFE1", 0.85), 1.0);
+            wavePen.Freeze();
+
+            int pxCount = Math.Max(1, (int)Math.Floor(trackWidth));
+            double secPerPx = visibleDur / pxCount;
+            int totalPeaks = wf.PeakCount;
+            double pps = wf.PeaksPerSecond;
+
+            for (int px = 0; px < pxCount; px++)
+            {
+                double t0 = viewStart + (px * secPerPx);
+                double t1 = t0 + secPerPx;
+                int p0 = Math.Clamp((int)Math.Floor(t0 * pps), 0, totalPeaks - 1);
+                int p1 = Math.Clamp((int)Math.Ceiling(t1 * pps), p0 + 1, totalPeaks);
+
+                float minV = 0f;
+                float maxV = 0f;
+                for (int p = p0; p < p1; p++)
+                {
+                    if (wf.MinPeaks[p] < minV)
+                    {
+                        minV = wf.MinPeaks[p];
+                    }
+
+                    if (wf.MaxPeaks[p] > maxV)
+                    {
+                        maxV = wf.MaxPeaks[p];
+                    }
+                }
+
+                double yTop = midY - (Math.Clamp(maxV, 0f, 1f) * halfH);
+                double yBot = midY - (Math.Clamp(minV, -1f, 0f) * halfH);
+                if (yBot - yTop < 1.0)
+                {
+                    yBot = yTop + 1.0;
+                }
+
+                double x = LabelColumnWidth + px + 0.5;
+                dc.DrawLine(wavePen, new Point(x, yTop), new Point(x, yBot));
+            }
+
+            y += WaveformTrackHeight + LaneGap;
+        }
+
+        // 4. Spectrogram + F0 contour track
+        bool hasSpecTiles = SpectrogramTiles is { Count: > 0 };
+        bool hasF0Windows = AcousticWindows is { Count: > 0 };
+        if (hasSpecTiles || hasF0Windows)
+        {
+            DrawLaneLabel(dc, "Spec + F0", y, SpectrogramTrackHeight, UiTypeface, GetBrush("#9AA4B8"), dpi);
+            var specRect = new Rect(LabelColumnWidth, y, trackWidth, SpectrogramTrackHeight);
+            dc.DrawRectangle(GetBrush("#101219"), null, specRect);
+
+            dc.PushClip(new RectangleGeometry(specRect));
+
+            if (hasSpecTiles)
+            {
+                foreach (SpectrogramTileInfo tile in SpectrogramTiles!)
+                {
+                    if (tile.EndSec < viewStart || tile.StartSec > viewEnd)
+                    {
+                        continue;
+                    }
+
+                    BitmapImage? bmp = GetCachedTileBitmap(tile.FilePath);
+                    if (bmp is null)
+                    {
+                        continue;
+                    }
+
+                    double tx1 = TimeToX(tile.StartSec);
+                    double tx2 = TimeToX(tile.EndSec);
+                    if (tx2 - tx1 > 0.5)
+                    {
+                        dc.DrawImage(bmp, new Rect(tx1, y, tx2 - tx1, SpectrogramTrackHeight));
+                    }
+                }
+            }
+
+            // F0 contour overlay (75–500 Hz mapped onto the spectrogram track)
+            if (hasF0Windows)
+            {
+                IReadOnlyList<AcousticFrameSummary> wins = AcousticWindows!;
+                int startIdx = FindFirstWindowIndex(wins, viewStart - 1.0);
+                Pen f0Pen = new(GetBrush("#72EFDD", 0.92), 1.6);
+                f0Pen.Freeze();
+                Point? prev = null;
+
+                for (int i = startIdx; i < wins.Count; i++)
+                {
+                    AcousticFrameSummary w = wins[i];
+                    if (w.StartSec > viewEnd + 1.0)
+                    {
+                        break;
+                    }
+
+                    if (w.F0MedianHz is double f0 && f0 > 0)
+                    {
+                        double norm = Math.Clamp((f0 - 60.0) / (460.0 - 60.0), 0.0, 1.0);
+                        double fy = y + SpectrogramTrackHeight - 3.0 - (norm * (SpectrogramTrackHeight - 6.0));
+                        double fx = TimeToX(0.5 * (w.StartSec + w.EndSec));
+                        var cur = new Point(fx, fy);
+                        if (prev.HasValue && (cur.X - prev.Value.X) <= (trackWidth * 0.15))
+                        {
+                            dc.DrawLine(f0Pen, prev.Value, cur);
+                        }
+
+                        prev = cur;
+                    }
+                    else
+                    {
+                        prev = null;
+                    }
+                }
+            }
+
+            dc.Pop();
+            y += SpectrogramTrackHeight + LaneGap;
+        }
+
+        // 5. Cue lanes with short-text chips collapsing to colour bars when narrow
         Dictionary<string, Cue> cueMap = Cues?.ToDictionary(c => c.Id, StringComparer.Ordinal)
             ?? new Dictionary<string, Cue>(StringComparer.Ordinal);
 
         IReadOnlyList<TimelineLane> lanes = Lanes ?? [];
+        Brush chipTextBrush = GetBrush("#0E1015");
+        Pen selectedPen = new(Brushes.White, 1.6);
+        selectedPen.Freeze();
+
         foreach (TimelineLane lane in lanes)
         {
-            DrawLaneLabel(dc, lane.Name, y, CueLaneHeight, typeface, CreateBrush("#D4D8E2"), dpi);
-            dc.DrawRectangle(CreateBrush("#22262F"), null, new Rect(LabelColumnWidth, y, trackWidth, CueLaneHeight));
+            DrawLaneLabel(dc, lane.Name, y, CueLaneHeight, UiTypeface, GetBrush("#D4D8E2"), dpi);
+            dc.DrawRectangle(GetBrush("#1C2028"), null, new Rect(LabelColumnWidth, y, trackWidth, CueLaneHeight));
 
             foreach (string cueId in lane.CueIds)
             {
@@ -283,36 +529,59 @@ public sealed class TimelineControl : FrameworkElement
 
                 double x1 = Math.Max(LabelColumnWidth, TimeToX(cue.StartSec));
                 double x2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(cue.EndSec));
-                if (x2 - x1 < 4.0)
+                if (x2 - x1 < 4.5)
                 {
-                    x2 = Math.Min(LabelColumnWidth + trackWidth, x1 + 4.0);
+                    x2 = Math.Min(LabelColumnWidth + trackWidth, x1 + 4.5);
                 }
 
                 double opacity = cue.Severity switch
                 {
                     Severity.High => 1.0,
-                    Severity.Medium => 0.70,
-                    _ => 0.45,
+                    Severity.Medium => 0.78,
+                    _ => 0.55,
                 };
 
-                var rect = new Rect(x1, y + 3, x2 - x1, CueLaneHeight - 6);
-                Brush fill = CreateBrush(lane.ColorHex, opacity);
+                double chipW = x2 - x1;
+                var rect = new Rect(x1, y + 2, chipW, CueLaneHeight - 4);
+                Brush fill = GetBrush(lane.ColorHex, opacity);
                 Pen? border = SelectedCue is not null && string.Equals(SelectedCue.Id, cue.Id, StringComparison.Ordinal)
-                    ? new Pen(Brushes.White, 1.5)
+                    ? selectedPen
                     : null;
 
-                dc.DrawRoundedRectangle(fill, border, rect, 2.0, 2.0);
+                dc.DrawRoundedRectangle(fill, border, rect, 3.0, 3.0);
+
+                // Draw short chip text when wide enough; collapses to a colour bar when narrower
+                if (chipW >= 38.0)
+                {
+                    string chipLabel = BuildCueChipText(cue);
+                    var ft = new FormattedText(
+                        chipLabel,
+                        CultureInfo.InvariantCulture,
+                        FlowDirection.LeftToRight,
+                        BoldTypeface,
+                        9.5,
+                        chipTextBrush,
+                        dpi)
+                    {
+                        MaxTextWidth = Math.Max(6.0, chipW - 6.0),
+                        MaxLineCount = 1,
+                        Trimming = TextTrimming.CharacterEllipsis,
+                    };
+                    dc.DrawText(ft, new Point(x1 + 3, y + ((CueLaneHeight - ft.Height) * 0.5)));
+                }
+
                 _hitRects.Add((rect, cue));
             }
 
             y += CueLaneHeight + LaneGap;
         }
 
-        // Playhead
+        // 6. Synced Playhead
         if (PositionSec >= viewStart && PositionSec <= viewEnd && DurationSec > 0)
         {
             double px = TimeToX(PositionSec);
-            var playheadPen = new Pen(CreateBrush("#FFFFFF"), 1.5);
+            var playheadPen = new Pen(Brushes.White, 1.5);
+            playheadPen.Freeze();
             dc.DrawLine(playheadPen, new Point(px, 0), new Point(px, height));
         }
     }
@@ -337,8 +606,7 @@ public sealed class TimelineControl : FrameworkElement
             }
         }
 
-        double targetSec = XToTime(pos.X);
-        SeekRequested?.Invoke(targetSec);
+        SeekRequested?.Invoke(XToTime(pos.X));
     }
 
     protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
@@ -424,18 +692,19 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
+        double maxZ = MaxZoom;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
         {
-            double visible = DurationSec / Math.Clamp(Zoom, 1.0, 20.0);
+            double visible = DurationSec / Math.Clamp(Zoom, 1.0, maxZ);
             double shift = (e.Delta > 0 ? -0.15 : 0.15) * visible;
             ViewStartSec = Math.Clamp(ViewStartSec + shift, 0.0, Math.Max(0.0, DurationSec - visible));
             e.Handled = true;
             return;
         }
 
-        double oldZoom = Math.Clamp(Zoom, 1.0, 20.0);
-        double factor = e.Delta > 0 ? 1.25 : 0.8;
-        double newZoom = Math.Clamp(oldZoom * factor, 1.0, 20.0);
+        double oldZoom = Math.Clamp(Zoom, 1.0, maxZ);
+        double factor = e.Delta > 0 ? 1.3 : (1.0 / 1.3);
+        double newZoom = Math.Clamp(oldZoom * factor, 1.0, maxZ);
 
         Point pos = e.GetPosition(this);
         double anchorTime = XToTime(pos.X);
@@ -448,15 +717,162 @@ public sealed class TimelineControl : FrameworkElement
         e.Handled = true;
     }
 
+    private List<string> GetOrderedSpeakerIds()
+    {
+        if (Speakers is { Count: > 0 })
+        {
+            return Speakers.Select(s => s.Id).ToList();
+        }
+
+        if (SpeakerTurns is { Count: > 0 })
+        {
+            return SpeakerTurns.Select(t => t.Speaker).Distinct(StringComparer.Ordinal).ToList();
+        }
+
+        if (Segments is { Count: > 0 })
+        {
+            return ["S1"];
+        }
+
+        return [];
+    }
+
+    private IReadOnlyList<TimeRange> GetOverlaps()
+    {
+        if (ReferenceEquals(_cachedOverlapSource, SpeakerTurns))
+        {
+            return _cachedOverlaps;
+        }
+
+        _cachedOverlapSource = SpeakerTurns;
+        _cachedOverlaps = SpeakerTurns is { Count: > 1 }
+            ? InterruptionCounter.ComputeOverlapIntervals(SpeakerTurns)
+            : [];
+        return _cachedOverlaps;
+    }
+
+    private BitmapImage? GetCachedTileBitmap(string path)
+    {
+        if (_tileCache.TryGetValue(path, out BitmapImage? cached))
+        {
+            return cached;
+        }
+
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(Path.GetFullPath(path));
+            bmp.EndInit();
+            bmp.Freeze();
+
+            if (_tileCache.Count >= MaxCachedTiles && _tileCacheOrder.TryDequeue(out string? oldest))
+            {
+                _tileCache.Remove(oldest);
+            }
+
+            _tileCache[path] = bmp;
+            _tileCacheOrder.Enqueue(path);
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string BuildCueChipText(Cue cue)
+    {
+        IReadOnlyDictionary<string, double>? m = cue.Evidence.FirstOrDefault()?.Metrics;
+        return cue.Category switch
+        {
+            CueCategory.Pause => m is not null && m.TryGetValue("pauseSec", out double ps)
+                ? FormattableString.Invariant($"PAUSE {ps:0.0} s")
+                : FormattableString.Invariant($"PAUSE {cue.EndSec - cue.StartSec:0.0} s"),
+            CueCategory.ResponseLatency => m is not null && m.TryGetValue("latencySec", out double ls)
+                ? FormattableString.Invariant($"WAIT {ls:0.0} s")
+                : FormattableString.Invariant($"WAIT {cue.EndSec - cue.StartSec:0.0} s"),
+            CueCategory.Filler => m is not null && m.TryGetValue("count", out double cnt)
+                ? FormattableString.Invariant($"FILLER ×{(int)Math.Round(cnt)}")
+                : "FILLER",
+            CueCategory.VocalPitch => m is not null && m.TryGetValue("robustZ", out double pz)
+                ? (pz >= 0 ? "PITCH ↑" : "PITCH ↓")
+                : "PITCH",
+            CueCategory.VocalEnergy => m is not null && m.TryGetValue("robustZ", out double ez)
+                ? (ez >= 0 ? "LEVEL ↑" : "LEVEL ↓")
+                : "LEVEL",
+            CueCategory.SpeechRate => m is not null && m.TryGetValue("observed", out double r)
+                ? FormattableString.Invariant($"RATE {r:0.0}")
+                : "RATE",
+            CueCategory.Hedging => "HEDGING",
+            CueCategory.Evasive => "EVASIVE",
+            CueCategory.Deflection => "DEFLECT",
+            CueCategory.PronounShift => "PRONOUN",
+            CueCategory.TenseShift => "TENSE",
+            CueCategory.Contradiction => "CONTRADICT",
+            _ => cue.Category.ToString().ToUpperInvariant(),
+        };
+    }
+
     private double XToTime(double x)
     {
         double trackWidth = Math.Max(1.0, ActualWidth - LabelColumnWidth - 8.0);
         double duration = Math.Max(1.0, DurationSec);
-        double zoom = Math.Clamp(Zoom, 1.0, 20.0);
+        double zoom = Math.Clamp(Zoom, 1.0, MaxZoom);
         double visibleDur = duration / zoom;
         double viewStart = Math.Clamp(ViewStartSec, 0.0, Math.Max(0.0, duration - visibleDur));
         double frac = Math.Clamp((x - LabelColumnWidth) / trackWidth, 0.0, 1.0);
         return Math.Clamp(viewStart + (frac * visibleDur), 0.0, duration);
+    }
+
+    private static int FindFirstSegmentIndex(IReadOnlyList<TranscriptSegment> segments, double viewStart)
+    {
+        int lo = 0;
+        int hi = segments.Count - 1;
+        int ans = segments.Count;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) / 2);
+            if (segments[mid].EndSec >= viewStart)
+            {
+                ans = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        return ans;
+    }
+
+    private static int FindFirstWindowIndex(IReadOnlyList<AcousticFrameSummary> windows, double viewStart)
+    {
+        int lo = 0;
+        int hi = windows.Count - 1;
+        int ans = windows.Count;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) / 2);
+            if (windows[mid].EndSec >= viewStart)
+            {
+                ans = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        return ans;
     }
 
     private static void DrawLaneLabel(
@@ -473,15 +889,20 @@ public sealed class TimelineControl : FrameworkElement
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             typeface,
-            11.0,
+            10.5,
             brush,
-            dpi);
-        dc.DrawText(ft, new Point(8, y + ((laneHeight - ft.Height) * 0.5)));
+            dpi)
+        {
+            MaxTextWidth = LabelColumnWidth - 12.0,
+            MaxLineCount = 1,
+            Trimming = TextTrimming.CharacterEllipsis,
+        };
+        dc.DrawText(ft, new Point(6, y + ((laneHeight - ft.Height) * 0.5)));
     }
 
     private static double ChooseTickStep(double visibleDur)
     {
-        double[] steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+        double[] steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
         foreach (double s in steps)
         {
             if (visibleDur / s <= 12.0)
@@ -491,6 +912,16 @@ public sealed class TimelineControl : FrameworkElement
         }
 
         return 600.0;
+    }
+
+    private string FormatShortSpeakerLabel(string speakerId, bool isSubject)
+    {
+        string baseLabel = SpeakerLabels is not null &&
+                           SpeakerLabels.TryGetValue(speakerId, out string? label) &&
+                           !string.IsNullOrWhiteSpace(label)
+            ? label.Trim()
+            : speakerId;
+        return isSubject ? $"★ {baseLabel}" : baseLabel;
     }
 
     private string FormatSpeaker(string speakerId)
@@ -509,11 +940,11 @@ public sealed class TimelineControl : FrameworkElement
     {
         var group = new DrawingGroup();
         group.Children.Add(new GeometryDrawing(
-            CreateBrush("#F9C74F", 0.22),
+            GetBrush("#F9C74F", 0.22),
             null,
             new RectangleGeometry(new Rect(0, 0, 8, 8))));
 
-        var hatchPen = new Pen(CreateBrush("#F9C74F", 0.9), 1.4);
+        var hatchPen = new Pen(GetBrush("#F9C74F", 0.9), 1.4);
         hatchPen.Freeze();
         group.Children.Add(new GeometryDrawing(null, hatchPen, new LineGeometry(new Point(0, 8), new Point(8, 0))));
         group.Children.Add(new GeometryDrawing(null, hatchPen, new LineGeometry(new Point(-4, 4), new Point(4, -4))));
@@ -529,11 +960,18 @@ public sealed class TimelineControl : FrameworkElement
         return brush;
     }
 
-    private static SolidColorBrush CreateBrush(string hex, double opacity = 1.0)
+    private static SolidColorBrush GetBrush(string hex, double opacity = 1.0)
     {
+        string key = FormattableString.Invariant($"{hex}|{opacity:0.00}");
+        if (BrushCache.TryGetValue(key, out SolidColorBrush? cached))
+        {
+            return cached;
+        }
+
         var color = (Color)ColorConverter.ConvertFromString(hex);
         var brush = new SolidColorBrush(color) { Opacity = opacity };
         brush.Freeze();
+        BrushCache[key] = brush;
         return brush;
     }
 }
