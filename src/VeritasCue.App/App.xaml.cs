@@ -88,6 +88,19 @@ public partial class App : Application
             _host = builder.Build();
             await _host.StartAsync().ConfigureAwait(true);
 
+            WhisperFactoryProvider whisperFactory = _host.Services.GetRequiredService<WhisperFactoryProvider>();
+            whisperFactory.RuntimeLoaded += (msg, fallback) =>
+            {
+                if (!string.IsNullOrWhiteSpace(fallback))
+                {
+                    Log.Warning("{Message}. Note: {Fallback}", msg, fallback);
+                }
+                else
+                {
+                    Log.Information("{Message}", msg);
+                }
+            };
+
             ShellWindow shell = _host.Services.GetRequiredService<ShellWindow>();
             MainWindow = shell;
             shell.Show();

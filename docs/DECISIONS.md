@@ -119,3 +119,17 @@ This file records technical decisions and spike verification results referenced 
     - `samples/bg.mp4` (`120.03 s`, `FaceCoverage = 1.000`): before `0.098×` (`11.79 s`, `601` frames, `26` blinks / `13.0/min`, `8` cues) → after `0.096×` (`11.48 s`, `601` frames, `26` blinks / `13.0/min`, `8` cues).
     - `samples/en.webm` (`120.00 s`, `FaceCoverage = 0.545`): before `0.137×` (`16.38 s`, `576` frames, `18` blinks / `16.5/min`, `3` cues) → after `0.122×` (`14.62 s`, `388` frames [`-32.6%`], `FaceCoverage = 0.545`, `18` blinks / `16.5/min`, `3` cues).
     - `samples/bg-multiple.mp4` (`300.00 s`, `FaceCoverage = 0.000`): before `0.055×` (`16.43 s`, `1,200` frames) → after `0.013×` (`4.03 s`, `315` frames [`-73.8%`], `4.1×` faster).
+- [x] **M9.3 GPU Whisper — CUDA 12 vs CUDA 13 & Vulkan Benchmark (2026-12-25):**
+  - **CUDA target verification:** `Whisper.net.Runtime.Cuda` `1.9.6` targets **CUDA 13**, which dropped native support for NVIDIA Pascal (`sm_61`, e.g., GTX 1070). Switched central package & build switch to **`Whisper.net.Runtime.Cuda12`** (`1.9.6`, targets CUDA 12 `>= 12.4.1`, supports Pascal `sm_61+`). Build switch is `-p:WhisperGpu=Vulkan|Cuda12|None` (default `None` for CI).
+  - **Host GPU:** NVIDIA GeForce GTX 1070 8 GB (driver `582.78`, Vulkan `1.4.312`) + AMD Radeon iGPU (Vulkan `1.4.315`); no CUDA 12 Toolkit installed on host.
+  - **Benchmarks (`vcue transcribe-bench`, `ggml-large-v3-turbo-q5_0.bin`, `AutoCodeSwitch`, 6 threads):**
+    - **CPU (`-p:WhisperGpu=None`, `--device cpu`):**
+      - `samples/bg.mp4` (`120.00 s`): `Runtime=CPU`, `33` segments, `380` words, `0` U+FFFD, `121.12 s`, **RTF `1.009×`**.
+      - `samples/en.webm` (`119.99 s`): `Runtime=CPU`, `30` segments, `369` words, `0` U+FFFD, `98.48 s`, **RTF `0.821×`**.
+    - **Vulkan (`-p:WhisperGpu=Vulkan`, `--device vulkan`, no CUDA Toolkit required):**
+      - `samples/bg.mp4` (`120.00 s`): `Runtime=Vulkan`, `33` segments, `379` words, `0` U+FFFD, `20.55 s`, **RTF `0.171×`** (`5.9×` faster than CPU).
+      - `samples/en.webm` (`119.99 s`): `Runtime=Vulkan`, `30` segments, `369` words, `0` U+FFFD, `13.83 s`, **RTF `0.115×`** (`7.1×` faster than CPU).
+    - **CUDA 12 (`-p:WhisperGpu=Cuda12`, `--device cuda`, no CUDA 12 Toolkit installed on host):**
+      - `samples/bg.mp4` (`120.00 s`): `Runtime=CPU (fallback)`, `33` segments, `380` words, `0` U+FFFD, `120.42 s`, **RTF `1.004×`**; quality note `"Whisper CUDA runtime unavailable; fell back to CPU."`
+      - `samples/en.webm` (`119.99 s`): `Runtime=CPU (fallback)`, `30` segments, `369` words, `0` U+FFFD, `99.42 s`, **RTF `0.829×`**; quality note `"Whisper CUDA runtime unavailable; fell back to CPU."`
+  - **Decision:** Vulkan is the recommended zero-prerequisite GPU build (`-p:WhisperGpu=Vulkan`) for GTX 1070 / AMD / Intel GPUs (`5.9–7.1×` speedup, equivalent transcripts with `0` U+FFFD); `-p:WhisperGpu=Cuda12` is available for machines with CUDA 12 Toolkit installed; runtime selection (`Auto / CPU / Vulkan / CUDA`) always falls back to CPU with a quality note on failure and never crashes.

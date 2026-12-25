@@ -5,10 +5,14 @@
   <ItemGroup>
     <InternalsVisibleTo Include="VeritasCue.Core.Tests" />
   </ItemGroup>
+  <PropertyGroup>
+    <!-- Optional GPU runtime switch: None (default for CI), Vulkan, or Cuda12 (CUDA 12 supports Pascal sm_61+). -->
+    <WhisperGpu Condition="'$(WhisperGpu)' == ''">None</WhisperGpu>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Whisper.net" />
     <PackageReference Include="Whisper.net.Runtime" />
-    <PackageReference Include="Whisper.net.Runtime.Cuda" Condition="'$(WhisperGpu)' == 'Cuda'" />
+    <PackageReference Include="Whisper.net.Runtime.Cuda12" Condition="'$(WhisperGpu)' == 'Cuda12'" />
     <PackageReference Include="Whisper.net.Runtime.Vulkan" Condition="'$(WhisperGpu)' == 'Vulkan'" />
   </ItemGroup>
 </Project>

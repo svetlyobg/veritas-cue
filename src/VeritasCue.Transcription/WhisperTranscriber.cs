@@ -16,7 +16,9 @@ public sealed record TranscriptionDiagnostics(
     int RawTokensWithReplacementChar,
     int Utf8FallbackSegments,
     double AudioDurationSec,
-    double ElapsedSec)
+    double ElapsedSec,
+    string LoadedRuntime = "CPU",
+    string? FallbackNote = null)
 {
     public double RealTimeFactor => AudioDurationSec > 0 ? ElapsedSec / AudioDurationSec : 0.0;
 }
@@ -116,10 +118,16 @@ public sealed class WhisperTranscriber : ITranscriber
                 RawTokensWithReplacementChar: counters.RawTokensWithReplacementChar,
                 Utf8FallbackSegments: counters.Utf8FallbackSegments,
                 AudioDurationSec: samples.Length / (double)WavPcmReader.ExpectedSampleRate,
-                ElapsedSec: sw.Elapsed.TotalSeconds);
+                ElapsedSec: sw.Elapsed.TotalSeconds,
+                LoadedRuntime: _factoryProvider.LoadedRuntimeLabel,
+                FallbackNote: _factoryProvider.LastFallbackNote);
 
             (LanguageCode primaryLang, IReadOnlyDictionary<LanguageCode, double> share, bool codeSwitching) =
                 ComputeLanguageStats(segments);
+
+            IReadOnlyList<string>? qualityNotes = !string.IsNullOrWhiteSpace(_factoryProvider.LastFallbackNote)
+                ? [_factoryProvider.LastFallbackNote]
+                : null;
 
             progress?.Report(1.0);
             return new Transcript(
@@ -128,7 +136,8 @@ public sealed class WhisperTranscriber : ITranscriber
                 LanguageShare: share,
                 CodeSwitchingDetected: codeSwitching,
                 ModelName: Path.GetFileName(modelPath),
-                Segments: segments);
+                Segments: segments,
+                QualityNotes: qualityNotes);
         }
         finally
         {

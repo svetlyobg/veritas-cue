@@ -918,12 +918,18 @@ public static class Program
             Description = "Whisper model filename or path.",
             DefaultValueFactory = _ => "ggml-large-v3-turbo-q5_0.bin",
         };
+        var deviceOpt = new Option<string>("--device")
+        {
+            Description = "Whisper device: auto, cpu, vulkan, or cuda.",
+            DefaultValueFactory = _ => "auto",
+        };
 
         var cmd = new Command("transcribe-bench", "Run WhisperTranscriber benchmark on media file(s) and print aggregate timing metrics.")
         {
             filesArg,
             threadsOpt,
             modelOpt,
+            deviceOpt,
         };
 
         cmd.SetAction(async (parseResult, cancellationToken) =>
@@ -931,9 +937,19 @@ public static class Program
             string[] files = parseResult.GetValue(filesArg) ?? [];
             int? threadsCap = parseResult.GetValue(threadsOpt);
             string model = parseResult.GetValue(modelOpt) ?? "ggml-large-v3-turbo-q5_0.bin";
+            string deviceRaw = (parseResult.GetValue(deviceOpt) ?? "auto").Trim().ToLowerInvariant();
+            WhisperDevice device = deviceRaw switch
+            {
+                "auto" => WhisperDevice.Auto,
+                "cpu" => WhisperDevice.Cpu,
+                "vulkan" => WhisperDevice.Vulkan,
+                "cuda" or "cuda12" => WhisperDevice.Cuda,
+                _ => throw new ArgumentException($"Unsupported --device value '{deviceRaw}'. Use auto, cpu, vulkan, or cuda."),
+            };
 
             var whisperOptions = services.GetRequiredService<IOptions<WhisperOptions>>().Value;
             whisperOptions.Threads = threadsCap;
+            whisperOptions.Device = device;
 
             var probe = services.GetRequiredService<IMediaProbe>();
             var extractor = services.GetRequiredService<IAudioExtractor>();
@@ -954,7 +970,7 @@ public static class Program
             int physicalCores = PhysicalCoreDetector.DetectPhysicalCoreCount();
             int effectiveThreads = transcriber.EffectiveThreadCount;
             Console.WriteLine(FormattableString.Invariant(
-                $"PhysicalCores: {physicalCores} | LogicalProcessors: {Environment.ProcessorCount} | EffectiveThreads: {effectiveThreads} | Model: {model}"));
+                $"PhysicalCores: {physicalCores} | LogicalProcessors: {Environment.ProcessorCount} | EffectiveThreads: {effectiveThreads} | RequestedDevice: {device} | Model: {model}"));
 
             foreach (string file in files)
             {
@@ -989,12 +1005,18 @@ public static class Program
                     double elapsed = diag?.ElapsedSec ?? 0.0;
                     double rtf = diag?.RealTimeFactor ?? 0.0;
                     int words = transcript.Segments.Sum(s => s.Words.Count);
+                    int replacementChars = transcript.Segments.Sum(s => s.Text.Count(c => c == '\uFFFD'));
+                    string runtime = diag?.LoadedRuntime ?? "unknown";
 
                     Console.WriteLine(FormattableString.Invariant($"=== {Path.GetFileName(file)} ==="));
                     Console.WriteLine(FormattableString.Invariant(
-                        $"  Duration: {duration:0.00} s | Threads: {effectiveThreads} | Language: {transcript.DetectedLanguage} | Segments: {transcript.Segments.Count} | Words: {words}"));
+                        $"  Runtime: {runtime} | Duration: {duration:0.00} s | Threads: {effectiveThreads} | Language: {transcript.DetectedLanguage} | Segments: {transcript.Segments.Count} | Words: {words} | U+FFFD: {replacementChars} (rawTokens: {diag?.RawTokensWithReplacementChar ?? 0})"));
                     Console.WriteLine(FormattableString.Invariant(
                         $"  Elapsed: {elapsed:0.00} s | RTF: {rtf:0.000}x"));
+                    if (!string.IsNullOrWhiteSpace(diag?.FallbackNote))
+                    {
+                        Console.WriteLine($"  FallbackNote: {diag.FallbackNote}");
+                    }
                 }
                 finally
                 {

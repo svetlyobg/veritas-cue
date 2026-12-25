@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.Input;
 using VeritasCue.App.Services;
 using VeritasCue.Core.Common;
 using VeritasCue.Core.Models;
+using VeritasCue.Core.Settings;
 using VeritasCue.Llm;
 
 namespace VeritasCue.App.ViewModels;
@@ -15,11 +16,13 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly SettingsStore _settingsStore;
 
     public ObservableCollection<string> AvailableWhisperModels { get; } = [];
+    public IReadOnlyList<WhisperDevice> WhisperDevices { get; } = Enum.GetValues<WhisperDevice>();
     public IReadOnlyList<LanguageMode> LanguageModes { get; } = Enum.GetValues<LanguageMode>();
     public IReadOnlyList<string> Providers { get; } = ["ollama", "openai", "anthropic"];
 
     [ObservableProperty] private LanguageMode _languageMode;
     [ObservableProperty] private string _whisperModel = "ggml-large-v3-turbo-q5_0.bin";
+    [ObservableProperty] private WhisperDevice _whisperDevice = WhisperDevice.Auto;
     [ObservableProperty] private string _whisperMaxThreadsText = string.Empty;
     [ObservableProperty] private bool _denoise;
 
@@ -62,6 +65,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         LanguageMode = s.LanguageMode;
         WhisperModel = s.WhisperModel;
+        WhisperDevice = s.WhisperDevice;
         WhisperMaxThreadsText = s.WhisperMaxThreads?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         Denoise = s.Denoise;
         EnableDiarization = s.EnableDiarization;
@@ -98,6 +102,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             LanguageMode = LanguageMode,
             WhisperModel = WhisperModel,
+            WhisperDevice = WhisperDevice,
             WhisperMaxThreads = whisperCap,
             Denoise = Denoise,
             EnableDiarization = EnableDiarization,

@@ -6,7 +6,7 @@
     <!-- Transcription -->
     <PackageVersion Include="Whisper.net" Version="1.9.6" />
     <PackageVersion Include="Whisper.net.Runtime" Version="1.9.6" />
-    <PackageVersion Include="Whisper.net.Runtime.Cuda" Version="1.9.6" />
+    <PackageVersion Include="Whisper.net.Runtime.Cuda12" Version="1.9.6" />
     <PackageVersion Include="Whisper.net.Runtime.Vulkan" Version="1.9.6" />
 
     <!-- Diarization -->

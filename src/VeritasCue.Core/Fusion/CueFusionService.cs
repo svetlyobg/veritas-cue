@@ -69,6 +69,17 @@ public sealed class CueFusionService
             limitationList.Add(SrtReader.ImportedSrtLimitation);
         }
 
+        if (transcript is { QualityNotes.Count: > 0 })
+        {
+            foreach (string note in transcript.QualityNotes)
+            {
+                if (!string.IsNullOrWhiteSpace(note) && !limitationList.Contains(note, StringComparer.Ordinal))
+                {
+                    limitationList.Add(note);
+                }
+            }
+        }
+
         if (vision is { QualityNotes.Count: > 0 })
         {
             foreach (string note in vision.QualityNotes)

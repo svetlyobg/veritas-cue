@@ -937,6 +937,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _appSettings.LanguageMode = SelectedLanguageMode;
         _appSettings.EnableVision = EnableVision;
         _liveWhisperOptions.Threads = _appSettings.WhisperMaxThreads;
+        _liveWhisperOptions.Device = _appSettings.WhisperDevice;
         SyncLiveLlmOptions(_appSettings);
 
         bool enableLlmForJob = _appSettings.EnableLlm;

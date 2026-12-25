@@ -48,4 +48,5 @@ public sealed record Transcript(
     IReadOnlyDictionary<LanguageCode, double> LanguageShare,
     bool CodeSwitchingDetected,
     string ModelName,
-    IReadOnlyList<TranscriptSegment> Segments);
+    IReadOnlyList<TranscriptSegment> Segments,
+    IReadOnlyList<string>? QualityNotes = null);

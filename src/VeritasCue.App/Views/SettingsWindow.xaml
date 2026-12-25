@@ -32,13 +32,24 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
 
           <TextBlock Grid.Row="0" Grid.Column="0" Text="Whisper model:" VerticalAlignment="Center" Margin="0,4" />
           <ComboBox Grid.Row="0" Grid.Column="1" ItemsSource="{Binding AvailableWhisperModels}" SelectedItem="{Binding WhisperModel}" Margin="0,4" />
 
-          <TextBlock Grid.Row="1" Grid.Column="0" Text="Whisper thread cap:" VerticalAlignment="Top" Margin="0,8,0,4" />
+          <TextBlock Grid.Row="1" Grid.Column="0" Text="Whisper device:" VerticalAlignment="Top" Margin="0,8,0,4" />
           <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,4">
+            <ComboBox ItemsSource="{Binding WhisperDevices}" SelectedItem="{Binding WhisperDevice}" />
+            <TextBlock Text="Auto tries CUDA, then Vulkan, then CPU. Falls back to CPU if the selected GPU runtime is unavailable."
+                       Foreground="#8C96A8"
+                       FontSize="11"
+                       TextWrapping="Wrap"
+                       Margin="0,3,0,0" />
+          </StackPanel>
+
+          <TextBlock Grid.Row="2" Grid.Column="0" Text="Whisper thread cap:" VerticalAlignment="Top" Margin="0,8,0,4" />
+          <StackPanel Grid.Row="2" Grid.Column="1" Margin="0,4">
             <TextBox Text="{Binding WhisperMaxThreadsText}" ToolTip="Leave empty to use all detected physical CPU cores" Padding="6,4" />
             <TextBlock Text="{Binding WhisperThreadsHint}"
                        Foreground="#8C96A8"
@@ -47,17 +58,17 @@
                        Margin="0,3,0,0" />
           </StackPanel>
 
-          <TextBlock Grid.Row="2" Grid.Column="0" Text="Language mode:" VerticalAlignment="Center" Margin="0,4" />
-          <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding LanguageModes}" SelectedItem="{Binding LanguageMode}" Margin="0,4" />
+          <TextBlock Grid.Row="3" Grid.Column="0" Text="Language mode:" VerticalAlignment="Center" Margin="0,4" />
+          <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{Binding LanguageModes}" SelectedItem="{Binding LanguageMode}" Margin="0,4" />
 
-          <TextBlock Grid.Row="3" Grid.Column="0" Text="Denoise for ASR:" VerticalAlignment="Center" Margin="0,4" />
-          <CheckBox Grid.Row="3" Grid.Column="1" IsChecked="{Binding Denoise}" Content="Extract denoised WAV for transcription" Margin="0,4" />
+          <TextBlock Grid.Row="4" Grid.Column="0" Text="Denoise for ASR:" VerticalAlignment="Center" Margin="0,4" />
+          <CheckBox Grid.Row="4" Grid.Column="1" IsChecked="{Binding Denoise}" Content="Extract denoised WAV for transcription" Margin="0,4" />
 
-          <TextBlock Grid.Row="4" Grid.Column="0" Text="Speaker diarization:" VerticalAlignment="Center" Margin="0,4" />
-          <CheckBox Grid.Row="4" Grid.Column="1" IsChecked="{Binding EnableDiarization}" Content="Enable local speaker diarization (sherpa-onnx)" Margin="0,4" />
+          <TextBlock Grid.Row="5" Grid.Column="0" Text="Speaker diarization:" VerticalAlignment="Center" Margin="0,4" />
+          <CheckBox Grid.Row="5" Grid.Column="1" IsChecked="{Binding EnableDiarization}" Content="Enable local speaker diarization (sherpa-onnx)" Margin="0,4" />
 
-          <TextBlock Grid.Row="5" Grid.Column="0" Text="Number of speakers:" VerticalAlignment="Top" Margin="0,8,0,4" />
-          <StackPanel Grid.Row="5" Grid.Column="1" Margin="0,4">
+          <TextBlock Grid.Row="6" Grid.Column="0" Text="Number of speakers:" VerticalAlignment="Top" Margin="0,8,0,4" />
+          <StackPanel Grid.Row="6" Grid.Column="1" Margin="0,4">
             <TextBox Text="{Binding NumSpeakersText}" ToolTip="Leave empty for automatic estimation" Padding="6,4" />
             <TextBlock Text="Leave empty for auto-detection. If auto-detection splits one person into extra speakers, enter the exact count (e.g. 2 for an interview) and re-run."
                        Foreground="#8C96A8"
@@ -66,8 +77,8 @@
                        Margin="0,3,0,0" />
           </StackPanel>
 
-          <TextBlock Grid.Row="6" Grid.Column="0" Text="Clustering threshold:" VerticalAlignment="Center" Margin="0,4" />
-          <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding DiarizationThreshold}" Margin="0,4" Padding="6,4" />
+          <TextBlock Grid.Row="7" Grid.Column="0" Text="Clustering threshold:" VerticalAlignment="Center" Margin="0,4" />
+          <TextBox Grid.Row="7" Grid.Column="1" Text="{Binding DiarizationThreshold}" Margin="0,4" Padding="6,4" />
         </Grid>
 
         <!-- LLM Settings -->
