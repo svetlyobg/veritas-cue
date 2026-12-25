@@ -59,6 +59,7 @@ public static class Program
         rootCommand.Subcommands.Add(BuildAnalyzeCommand(host.Services));
         rootCommand.Subcommands.Add(BuildDoctorCommand(host.Services));
         rootCommand.Subcommands.Add(BuildEvalCommand(host.Services));
+        rootCommand.Subcommands.Add(BuildVisionBenchCommand(host.Services));
 
         return await rootCommand.Parse(args).InvokeAsync().ConfigureAwait(false);
     }
@@ -807,6 +808,83 @@ public static class Program
         });
 
         return evalCmd;
+    }
+
+    private static Command BuildVisionBenchCommand(IServiceProvider services)
+    {
+        var filesArg = new Argument<string[]>("files")
+        {
+            Description = "One or more video files to benchmark with VeritasCue.Vision.",
+            Arity = ArgumentArity.OneOrMore,
+        };
+
+        var cmd = new Command("vision-bench", "Run VisionAnalyzer benchmark on video file(s) and print aggregate metrics.")
+        {
+            filesArg,
+        };
+
+        cmd.SetAction(async (parseResult, cancellationToken) =>
+        {
+            string[] files = parseResult.GetValue(filesArg) ?? [];
+            var analyzer = services.GetRequiredService<IVisionAnalyzer>() as VisionAnalyzer
+                ?? throw new InvalidOperationException("VisionAnalyzer is not registered.");
+            var settings = new AnalysisSettings(
+                LanguageMode: LanguageMode.AutoCodeSwitch,
+                WhisperModel: "bench",
+                Denoise: false,
+                EnableVision: true,
+                EnableLlm: false,
+                BaselineSec: 30.0,
+                SubjectRanges: null,
+                Llm: null,
+                Thresholds: new Thresholds());
+
+            foreach (string file in files)
+            {
+                if (!File.Exists(file))
+                {
+                    Console.Error.WriteLine($"File not found: {file}");
+                    return ExitInputError;
+                }
+
+                VisionBenchmarkResult r = await analyzer.AnalyzeWithBenchmarkAsync(
+                    file,
+                    acousticBaseline: null,
+                    settings,
+                    progress: null,
+                    cancellationToken).ConfigureAwait(false);
+
+                string boxStr = r.MedianFaceWidthPx.HasValue && r.MedianFaceHeightPx.HasValue
+                    ? FormattableString.Invariant($"{r.MedianFaceWidthPx:0.0}x{r.MedianFaceHeightPx:0.0} px")
+                    : "n/a";
+                string scoreStr = r.MedianDetectionScore.HasValue
+                    ? FormattableString.Invariant($"{r.MedianDetectionScore:0.000}")
+                    : "n/a";
+                string flagsStr = string.Join(", ", r.Analysis.Quality);
+                string notesStr = r.Analysis.QualityNotes is { Count: > 0 }
+                    ? string.Join(" | ", r.Analysis.QualityNotes)
+                    : "none";
+
+                Console.WriteLine(FormattableString.Invariant(
+                    $"=== {Path.GetFileName(file)} ==="));
+                Console.WriteLine(FormattableString.Invariant(
+                    $"  Duration: {r.DurationSec:0.00} s | Resolution: {r.Width}x{r.Height} | SourceFps: {r.SourceFps:0.00}"));
+                Console.WriteLine(FormattableString.Invariant(
+                    $"  EffectiveSampleFps: {r.EffectiveSampleFps:0.00} ({r.SampledFrames} frames) | EffectiveBlinkFps: {r.EffectiveBlinkFps:0.00} ({r.BlinkSamples} EAR samples, {r.BlinkEventsCount} blinks)"));
+                Console.WriteLine(FormattableString.Invariant(
+                    $"  Elapsed: {r.ElapsedSec:0.00} s | RTF: {r.Rtf:0.000}x"));
+                Console.WriteLine(FormattableString.Invariant(
+                    $"  FaceCoverage: {r.Analysis.FaceCoverage:0.000} | Faces/frame (0/1/2/3+): {r.Faces0Count}/{r.Faces1Count}/{r.Faces2Count}/{r.Faces3PlusCount}"));
+                Console.WriteLine(FormattableString.Invariant(
+                    $"  MedianFaceBox: {boxStr} | MedianScore: {scoreStr} | Cues: {r.Analysis.Cues.Count}"));
+                Console.WriteLine($"  QualityFlags: [{flagsStr}]");
+                Console.WriteLine($"  QualityNotes: {notesStr}");
+            }
+
+            return ExitOk;
+        });
+
+        return cmd;
     }
 
     private static void IncrementStat(Dictionary<string, (int Tp, int Fp, int Fn)> map, string key, int tp, int fp, int fn)
