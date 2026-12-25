@@ -4,7 +4,11 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>Assets\veritascue.ico</ApplicationIcon>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\veritascue.ico" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\VeritasCue.Core\VeritasCue.Core.csproj" />
     <ProjectReference Include="..\VeritasCue.Media\VeritasCue.Media.csproj" />

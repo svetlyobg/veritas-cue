@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>vcue</AssemblyName>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>..\VeritasCue.App\Assets\veritascue.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\VeritasCue.Core\VeritasCue.Core.csproj" />

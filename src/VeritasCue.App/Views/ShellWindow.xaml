@@ -5,6 +5,7 @@
         xmlns:controls="clr-namespace:VeritasCue.App.Controls"
         xmlns:conv="clr-namespace:VeritasCue.App.Converters"
         Title="veritas-cue — Behavioral &amp; Linguistic Cue Analyzer"
+        Icon="pack://application:,,,/Assets/veritascue.ico"
         Height="860"
         Width="1280"
         MinHeight="680"
