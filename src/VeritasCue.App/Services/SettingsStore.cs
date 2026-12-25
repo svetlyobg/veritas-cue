@@ -12,6 +12,7 @@ public sealed class AppSettings
 {
     public LanguageMode LanguageMode { get; set; } = LanguageMode.AutoCodeSwitch;
     public string WhisperModel { get; set; } = "ggml-large-v3-turbo-q5_0.bin";
+    public int? WhisperMaxThreads { get; set; }
     public bool Denoise { get; set; }
     public bool EnableDiarization { get; set; } = true;
     public int? NumSpeakers { get; set; }

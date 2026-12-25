@@ -8,6 +8,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using VeritasCue.Acoustics;
 using VeritasCue.Core.Abstractions;
+using VeritasCue.Core.Common;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
@@ -60,6 +61,7 @@ public static class Program
         rootCommand.Subcommands.Add(BuildDoctorCommand(host.Services));
         rootCommand.Subcommands.Add(BuildEvalCommand(host.Services));
         rootCommand.Subcommands.Add(BuildVisionBenchCommand(host.Services));
+        rootCommand.Subcommands.Add(BuildTranscribeBenchCommand(host.Services));
 
         return await rootCommand.Parse(args).InvokeAsync().ConfigureAwait(false);
     }
@@ -892,6 +894,119 @@ public static class Program
                 Console.WriteLine($"  EAR: {earStr} | Threshold: {thrStr}");
                 Console.WriteLine($"  QualityFlags: [{flagsStr}]");
                 Console.WriteLine($"  QualityNotes: {notesStr}");
+            }
+
+            return ExitOk;
+        });
+
+        return cmd;
+    }
+
+    private static Command BuildTranscribeBenchCommand(IServiceProvider services)
+    {
+        var filesArg = new Argument<string[]>("files")
+        {
+            Description = "One or more media files to benchmark with WhisperTranscriber.",
+            Arity = ArgumentArity.OneOrMore,
+        };
+        var threadsOpt = new Option<int?>("--threads")
+        {
+            Description = "Optional Whisper thread cap override (defaults to detected physical cores).",
+        };
+        var modelOpt = new Option<string>("--model")
+        {
+            Description = "Whisper model filename or path.",
+            DefaultValueFactory = _ => "ggml-large-v3-turbo-q5_0.bin",
+        };
+
+        var cmd = new Command("transcribe-bench", "Run WhisperTranscriber benchmark on media file(s) and print aggregate timing metrics.")
+        {
+            filesArg,
+            threadsOpt,
+            modelOpt,
+        };
+
+        cmd.SetAction(async (parseResult, cancellationToken) =>
+        {
+            string[] files = parseResult.GetValue(filesArg) ?? [];
+            int? threadsCap = parseResult.GetValue(threadsOpt);
+            string model = parseResult.GetValue(modelOpt) ?? "ggml-large-v3-turbo-q5_0.bin";
+
+            var whisperOptions = services.GetRequiredService<IOptions<WhisperOptions>>().Value;
+            whisperOptions.Threads = threadsCap;
+
+            var probe = services.GetRequiredService<IMediaProbe>();
+            var extractor = services.GetRequiredService<IAudioExtractor>();
+            var transcriber = services.GetRequiredService<ITranscriber>() as WhisperTranscriber
+                ?? throw new InvalidOperationException("WhisperTranscriber is not registered.");
+
+            var settings = new AnalysisSettings(
+                LanguageMode: LanguageMode.AutoCodeSwitch,
+                WhisperModel: model,
+                Denoise: false,
+                EnableVision: false,
+                EnableLlm: false,
+                BaselineSec: 30.0,
+                SubjectRanges: null,
+                Llm: null,
+                Thresholds: new Thresholds());
+
+            int physicalCores = PhysicalCoreDetector.DetectPhysicalCoreCount();
+            int effectiveThreads = transcriber.EffectiveThreadCount;
+            Console.WriteLine(FormattableString.Invariant(
+                $"PhysicalCores: {physicalCores} | LogicalProcessors: {Environment.ProcessorCount} | EffectiveThreads: {effectiveThreads} | Model: {model}"));
+
+            foreach (string file in files)
+            {
+                if (!File.Exists(file))
+                {
+                    Console.Error.WriteLine($"File not found: {file}");
+                    return ExitInputError;
+                }
+
+                string tempDir = Path.Combine(Path.GetTempPath(), "vcue-tbench-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempDir);
+                try
+                {
+                    MediaProbe probed = await probe.ProbeAsync(file, cancellationToken).ConfigureAwait(false);
+                    ExtractedAudio extracted = await extractor.ExtractAsync(
+                        file,
+                        tempDir,
+                        probed.DurationSec,
+                        denoise: false,
+                        audioStreamIndex: 0,
+                        progress: null,
+                        cancellationToken).ConfigureAwait(false);
+
+                    Transcript transcript = await transcriber.TranscribeAsync(
+                        extracted.RawWavPath,
+                        settings,
+                        progress: null,
+                        cancellationToken).ConfigureAwait(false);
+
+                    TranscriptionDiagnostics? diag = transcriber.LastDiagnostics;
+                    double duration = diag?.AudioDurationSec ?? probed.DurationSec;
+                    double elapsed = diag?.ElapsedSec ?? 0.0;
+                    double rtf = diag?.RealTimeFactor ?? 0.0;
+                    int words = transcript.Segments.Sum(s => s.Words.Count);
+
+                    Console.WriteLine(FormattableString.Invariant($"=== {Path.GetFileName(file)} ==="));
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"  Duration: {duration:0.00} s | Threads: {effectiveThreads} | Language: {transcript.DetectedLanguage} | Segments: {transcript.Segments.Count} | Words: {words}"));
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"  Elapsed: {elapsed:0.00} s | RTF: {rtf:0.000}x"));
+                }
+                finally
+                {
+                    try
+                    {
+                        Directory.Delete(tempDir, recursive: true);
+                    }
+                    catch
+                    {
+                        // Best-effort temp cleanup.
+                    }
+                }
             }
 
             return ExitOk;

@@ -243,11 +243,12 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                 denseEarSeries.Add((sampled.TimeSec, ear));
             },
             progress: progress,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            isFaceCurrentlyVisible: () => trackedSubjectBox is not null,
+            idleSampleFps: _options.IdleSampleFps,
+            noFaceIdleThresholdSec: _options.NoFaceIdleThresholdSec);
 
-        double faceCoverage = rawSamples.Count > 0
-            ? Math.Round((double)faceFoundCount / rawSamples.Count, 3)
-            : 0.0;
+        double faceCoverage = ComputeTimeWeightedFaceCoverage(rawSamples, summary.DurationSec);
 
         // Compute per-subject adaptive EAR threshold from baseline (or all subject) EAR samples.
         double startTime = rawSamples.Count > 0 ? rawSamples[0].TimeSec : 0.0;
@@ -355,6 +356,45 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             BlinksPerMin: blinksPerMin,
             ElapsedSec: Math.Round(elapsedSec, 2),
             Rtf: Math.Round(rtf, 4));
+    }
+
+    public static double ComputeTimeWeightedFaceCoverage(IReadOnlyList<VisionSample> samples, double totalDurationSec)
+    {
+        if (samples.Count == 0)
+        {
+            return 0.0;
+        }
+
+        if (samples.Count == 1)
+        {
+            return samples[0].FaceFound ? 1.0 : 0.0;
+        }
+
+        double visibleSec = 0.0;
+        double coveredSec = 0.0;
+        for (int i = 0; i < samples.Count; i++)
+        {
+            double dt = i + 1 < samples.Count
+                ? Math.Max(0.0, samples[i + 1].TimeSec - samples[i].TimeSec)
+                : Math.Max(0.0, totalDurationSec > samples[i].TimeSec
+                    ? totalDurationSec - samples[i].TimeSec
+                    : (samples[i].TimeSec - samples[i - 1].TimeSec));
+
+            if (dt <= 0.0)
+            {
+                dt = 0.001;
+            }
+
+            coveredSec += dt;
+            if (samples[i].FaceFound)
+            {
+                visibleSec += dt;
+            }
+        }
+
+        return coveredSec > 0.0
+            ? Math.Round(Math.Clamp(visibleSec / coveredSec, 0.0, 1.0), 3)
+            : 0.0;
     }
 
     private static List<VisionSample> AnnotateBlinks(

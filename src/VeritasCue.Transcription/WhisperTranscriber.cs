@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using VeritasCue.Core.Abstractions;
+using VeritasCue.Core.Common;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Serialization;
 using VeritasCue.Core.Settings;
@@ -30,6 +31,8 @@ public sealed class WhisperTranscriber : ITranscriber
     private readonly SemaphoreSlim _transcribeGate = new(1, 1);
 
     public TranscriptionDiagnostics? LastDiagnostics { get; private set; }
+
+    public int EffectiveThreadCount => ResolveThreadCount();
 
     public WhisperTranscriber(
         WhisperFactoryProvider factoryProvider,
@@ -332,12 +335,7 @@ public sealed class WhisperTranscriber : ITranscriber
 
     private int ResolveThreadCount()
     {
-        if (_options.Threads is > 0)
-        {
-            return _options.Threads.Value;
-        }
-
-        return Math.Max(1, Environment.ProcessorCount / 2);
+        return PhysicalCoreDetector.ResolveWhisperThreads(_options.Threads);
     }
 
     private static (LanguageCode Primary, IReadOnlyDictionary<LanguageCode, double> Share, bool CodeSwitching)

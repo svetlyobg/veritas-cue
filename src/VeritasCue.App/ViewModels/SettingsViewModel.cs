@@ -4,6 +4,7 @@ using System.Net.Http;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using VeritasCue.App.Services;
+using VeritasCue.Core.Common;
 using VeritasCue.Core.Models;
 using VeritasCue.Llm;
 
@@ -19,7 +20,13 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty] private LanguageMode _languageMode;
     [ObservableProperty] private string _whisperModel = "ggml-large-v3-turbo-q5_0.bin";
+    [ObservableProperty] private string _whisperMaxThreadsText = string.Empty;
     [ObservableProperty] private bool _denoise;
+
+    public int DetectedPhysicalCores { get; } = PhysicalCoreDetector.DetectPhysicalCoreCount();
+
+    public string WhisperThreadsHint => FormattableString.Invariant(
+        $"Leave empty to use all detected physical cores ({DetectedPhysicalCores}). Set a lower cap (e.g. {Math.Max(1, DetectedPhysicalCores - 2)}) to keep the PC responsive during transcription.");
     [ObservableProperty] private bool _enableDiarization = true;
     [ObservableProperty] private string _numSpeakersText = string.Empty;
     [ObservableProperty] private double _diarizationThreshold = 0.7;
@@ -55,6 +62,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         LanguageMode = s.LanguageMode;
         WhisperModel = s.WhisperModel;
+        WhisperMaxThreadsText = s.WhisperMaxThreads?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         Denoise = s.Denoise;
         EnableDiarization = s.EnableDiarization;
         NumSpeakersText = s.NumSpeakers?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
@@ -85,10 +93,12 @@ public sealed partial class SettingsViewModel : ObservableObject
     public AppSettings BuildSettings()
     {
         int? numSpk = int.TryParse(NumSpeakersText.Trim(), out int n) && n > 0 ? n : null;
+        int? whisperCap = int.TryParse(WhisperMaxThreadsText.Trim(), out int wt) && wt > 0 ? wt : null;
         return new AppSettings
         {
             LanguageMode = LanguageMode,
             WhisperModel = WhisperModel,
+            WhisperMaxThreads = whisperCap,
             Denoise = Denoise,
             EnableDiarization = EnableDiarization,
             NumSpeakers = numSpk,

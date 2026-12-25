@@ -50,7 +50,10 @@ public sealed class FrameSampler
         Func<bool> shouldDecodeBlinkFrame,
         Action<SampledFrame> onBlinkFrame,
         IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<bool>? isFaceCurrentlyVisible = null,
+        double? idleSampleFps = null,
+        double noFaceIdleThresholdSec = 5.0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(videoPath);
         ArgumentNullException.ThrowIfNull(onFullFrame);
@@ -66,6 +69,13 @@ public sealed class FrameSampler
         double blinkFps = Math.Clamp(Math.Max(targetBlinkFps, sampleFps), 1.0, 60.0);
         double fullIntervalMs = 1000.0 / sampleFps;
         double blinkIntervalMs = 1000.0 / blinkFps;
+        bool adaptiveEnabled = isFaceCurrentlyVisible is not null &&
+                               idleSampleFps is > 0.0 &&
+                               idleSampleFps.Value < sampleFps;
+        double idleIntervalMs = adaptiveEnabled
+            ? 1000.0 / Math.Clamp(idleSampleFps!.Value, 0.2, sampleFps)
+            : fullIntervalMs;
+        double noFaceThresholdMs = Math.Max(0.5, noFaceIdleThresholdSec) * 1000.0;
 
         using var capture = new VideoCapture(videoPath);
         if (!capture.IsOpened())
@@ -101,6 +111,8 @@ public sealed class FrameSampler
 
         int grabbedIndex = 0;
         double maxPosMs = 0.0;
+        double? noFaceSinceMs = null;
+        bool inIdleMode = false;
 
         while (true)
         {
@@ -165,9 +177,27 @@ public sealed class FrameSampler
                 lastFullSec = timeSec;
                 fullCount++;
                 lastFullMs = posMsec;
-                nextFullMs = posMsec + fullIntervalMs;
 
                 onFullFrame(new SampledFrame(timeSec, frame, frame.Width, frame.Height));
+
+                if (adaptiveEnabled)
+                {
+                    if (isFaceCurrentlyVisible!())
+                    {
+                        noFaceSinceMs = null;
+                        inIdleMode = false;
+                    }
+                    else
+                    {
+                        noFaceSinceMs ??= posMsec;
+                        if (posMsec - noFaceSinceMs.Value >= noFaceThresholdMs)
+                        {
+                            inIdleMode = true;
+                        }
+                    }
+                }
+
+                nextFullMs = posMsec + (inIdleMode ? idleIntervalMs : fullIntervalMs);
 
                 if (progress is not null && estimatedDurationMs > 1.0)
                 {

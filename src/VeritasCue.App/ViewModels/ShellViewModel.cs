@@ -14,6 +14,7 @@ using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Pipeline;
 using VeritasCue.Core.Serialization;
+using VeritasCue.Core.Settings;
 using VeritasCue.Core.Text;
 using VeritasCue.Llm;
 using VeritasCue.Reporting;
@@ -29,6 +30,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private readonly DialogService _dialogs;
     private readonly IEnumerable<IReportExporter> _exporters;
     private readonly LlmOptions _liveLlmOptions;
+    private readonly WhisperOptions _liveWhisperOptions;
 
     private CancellationTokenSource? _jobCts;
     private Task? _activeJobTask;
@@ -92,6 +94,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         DialogService dialogs,
         IEnumerable<IReportExporter> exporters,
         IOptions<LlmOptions> llmOptions,
+        IOptions<WhisperOptions> whisperOptions,
         PlayerViewModel player,
         TimelineViewModel timeline,
         TranscriptViewModel transcript,
@@ -107,6 +110,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _dialogs = dialogs;
         _exporters = exporters;
         _liveLlmOptions = llmOptions.Value;
+        _liveWhisperOptions = whisperOptions.Value;
 
         Player = player;
         Timeline = timeline;
@@ -932,6 +936,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         _appSettings.LanguageMode = SelectedLanguageMode;
         _appSettings.EnableVision = EnableVision;
+        _liveWhisperOptions.Threads = _appSettings.WhisperMaxThreads;
         SyncLiveLlmOptions(_appSettings);
 
         bool enableLlmForJob = _appSettings.EnableLlm;

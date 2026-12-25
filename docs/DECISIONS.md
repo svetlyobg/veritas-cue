@@ -109,3 +109,13 @@ This file records technical decisions and spike verification results referenced 
     - `samples/en.webm`: SubjectFaceHeight `454.8 px`, EAR `median=0.2850 p5=0.2052 p95=0.3780 min=0.1132`, adaptive thr `0.2269` → **18 blinks (`16.5/min` over 65.4 s)** (was `9.2/min`).
     - `samples/bg-multiple.mp4`: `FaceCoverage 0.000`, `[NoFace]`.
     - `samples/en-multiple.mp4`: SubjectFaceHeight `141.7 px`, EAR `median=0.3808 p5=0.2959 p95=0.4609 min=0.1849`, adaptive thr `0.2600` → 5 blinks (`1.0/min` over 300.0 s), unimodal/unresolvable guard triggers `"Blink detection disabled (face too small / eyes not resolvable)"` and disables blink cues.
+- [x] **M9.2 Performance Pass — Physical-Core Whisper Threading & Adaptive Vision Sampling (2026-12-25):**
+  - **Host CPU:** AMD Ryzen 5 9600 (6 physical cores, 12 logical processors). `PhysicalCoreDetector` uses Win32 `GetLogicalProcessorInformationEx(RelationProcessorCore)` (fallback `Environment.ProcessorCount / 2`) with a configurable cap in Settings (`WhisperMaxThreads`).
+  - **Transcribe RTF (`ggml-large-v3-turbo-q5_0.bin`, `AutoCodeSwitch`, CPU, `vcue transcribe-bench`):**
+    - `samples/bg.mp4` (`120.00 s`): before `0.946×` (`113.57 s`, `ProcessorCount / 2 = 6` threads) → after `0.953×` (`114.41 s`, `PhysicalCoreDetector = 6` threads).
+    - `samples/en.webm` (`119.99 s`): before `0.771×` (`92.49 s`, `6` threads) → after `0.790×` (`94.77 s`, `6` threads).
+    - Note: On this symmetric 2-way SMT CPU (`12 / 2 == 6`), effective thread count is identical (`6`); non-SMT and hybrid P+E CPUs now resolve exact physical cores rather than `ProcessorCount / 2`, and users can lower the cap in Settings.
+  - **Vision RTF (`VisionOptions`: `SampleFps = 5.0`, `IdleSampleFps = 1.0`, `NoFaceIdleThresholdSec = 5.0`, `BlinkSampleFps = 15.0`, time-weighted `FaceCoverage`, `vcue vision-bench`):**
+    - `samples/bg.mp4` (`120.03 s`, `FaceCoverage = 1.000`): before `0.098×` (`11.79 s`, `601` frames, `26` blinks / `13.0/min`, `8` cues) → after `0.096×` (`11.48 s`, `601` frames, `26` blinks / `13.0/min`, `8` cues).
+    - `samples/en.webm` (`120.00 s`, `FaceCoverage = 0.545`): before `0.137×` (`16.38 s`, `576` frames, `18` blinks / `16.5/min`, `3` cues) → after `0.122×` (`14.62 s`, `388` frames [`-32.6%`], `FaceCoverage = 0.545`, `18` blinks / `16.5/min`, `3` cues).
+    - `samples/bg-multiple.mp4` (`300.00 s`, `FaceCoverage = 0.000`): before `0.055×` (`16.43 s`, `1,200` frames) → after `0.013×` (`4.03 s`, `315` frames [`-73.8%`], `4.1×` faster).

@@ -12,6 +12,12 @@ public sealed class VisionOptions
     [Range(1.0, 30.0)]
     public double SampleFps { get; set; } = 5.0;
 
+    [Range(0.2, 5.0)]
+    public double IdleSampleFps { get; set; } = 1.0;
+
+    [Range(1.0, 60.0)]
+    public double NoFaceIdleThresholdSec { get; set; } = 5.0;
+
     [Range(5.0, 60.0)]
     public double BlinkSampleFps { get; set; } = 15.0;
 
