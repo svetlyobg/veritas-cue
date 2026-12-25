@@ -857,8 +857,20 @@ public static class Program
                 string boxStr = r.MedianFaceWidthPx.HasValue && r.MedianFaceHeightPx.HasValue
                     ? FormattableString.Invariant($"{r.MedianFaceWidthPx:0.0}x{r.MedianFaceHeightPx:0.0} px")
                     : "n/a";
+                string subjHeightStr = r.SubjectMedianFaceHeightPx.HasValue
+                    ? FormattableString.Invariant($"{r.SubjectMedianFaceHeightPx:0.0} px")
+                    : "n/a";
                 string scoreStr = r.MedianDetectionScore.HasValue
                     ? FormattableString.Invariant($"{r.MedianDetectionScore:0.000}")
+                    : "n/a";
+                string earStr = r.EarMedian.HasValue
+                    ? FormattableString.Invariant($"median={r.EarMedian:0.0000} p5={r.EarP5:0.0000} p95={r.EarP95:0.0000} min={r.EarMin:0.0000} mad={r.EarMad:0.0000}")
+                    : "n/a";
+                string thrStr = r.AdaptiveEarThreshold.HasValue
+                    ? FormattableString.Invariant($"{r.AdaptiveEarThreshold:0.0000}")
+                    : "n/a";
+                string bpmStr = r.BlinksPerMin.HasValue
+                    ? FormattableString.Invariant($"{r.BlinksPerMin:0.0}/min")
                     : "n/a";
                 string flagsStr = string.Join(", ", r.Analysis.Quality);
                 string notesStr = r.Analysis.QualityNotes is { Count: > 0 }
@@ -870,13 +882,14 @@ public static class Program
                 Console.WriteLine(FormattableString.Invariant(
                     $"  Duration: {r.DurationSec:0.00} s | Resolution: {r.Width}x{r.Height} | SourceFps: {r.SourceFps:0.00}"));
                 Console.WriteLine(FormattableString.Invariant(
-                    $"  EffectiveSampleFps: {r.EffectiveSampleFps:0.00} ({r.SampledFrames} frames) | EffectiveBlinkFps: {r.EffectiveBlinkFps:0.00} ({r.BlinkSamples} EAR samples, {r.BlinkEventsCount} blinks)"));
+                    $"  EffectiveSampleFps: {r.EffectiveSampleFps:0.00} ({r.SampledFrames} frames) | EffectiveBlinkFps: {r.EffectiveBlinkFps:0.00} ({r.BlinkSamples} EAR samples, {r.BlinkEventsCount} blinks, {bpmStr} over {r.FaceVisibleSec:0.0}s face)"));
                 Console.WriteLine(FormattableString.Invariant(
                     $"  Elapsed: {r.ElapsedSec:0.00} s | RTF: {r.Rtf:0.000}x"));
                 Console.WriteLine(FormattableString.Invariant(
                     $"  FaceCoverage: {r.Analysis.FaceCoverage:0.000} | Faces/frame (0/1/2/3+): {r.Faces0Count}/{r.Faces1Count}/{r.Faces2Count}/{r.Faces3PlusCount}"));
                 Console.WriteLine(FormattableString.Invariant(
-                    $"  MedianFaceBox: {boxStr} | MedianScore: {scoreStr} | Cues: {r.Analysis.Cues.Count}"));
+                    $"  MedianFaceBox: {boxStr} | SubjectFaceHeight: {subjHeightStr} | MedianScore: {scoreStr} | Cues: {r.Analysis.Cues.Count}"));
+                Console.WriteLine($"  EAR: {earStr} | Threshold: {thrStr}");
                 Console.WriteLine($"  QualityFlags: [{flagsStr}]");
                 Console.WriteLine($"  QualityNotes: {notesStr}");
             }

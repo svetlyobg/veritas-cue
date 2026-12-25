@@ -51,6 +51,115 @@ public sealed class VisionUnitTests
     }
 
     [Fact]
+    public void BlinkDetector_AdaptiveThreshold_HandlesHighAndLowBaselineEarAndRejectsSlowDrift()
+    {
+        // High-EAR subject (open-eye ~0.34, blink dips to 0.23 -> missed by fixed 0.21, caught by adaptive ~0.26)
+        var highSamples = new List<(double TimeSec, double? Ear)>(160);
+        for (int i = 0; i < 160; i++)
+        {
+            double t = Math.Round(i / 16.0, 3);
+            bool isDip = i is 32 or 33 or 34 or 96 or 97 or 98;
+            highSamples.Add((t, isDip ? 0.23 : 0.34));
+        }
+
+        double highThreshold = BlinkDetector.ComputeAdaptiveThreshold(highSamples.Select(s => s.Ear!.Value).ToList());
+        highThreshold.Should().BeApproximately(0.26, 0.005);
+        BlinkDetector.DetectBlinks(highSamples, sampleFps: 16.0, earThreshold: highThreshold).Should().HaveCount(2);
+
+        // Low-EAR / glasses subject (open-eye ~0.20, blink dips to 0.13)
+        var lowSamples = new List<(double TimeSec, double? Ear)>(160);
+        for (int i = 0; i < 160; i++)
+        {
+            double t = Math.Round(i / 16.0, 3);
+            bool isDip = i is 32 or 33 or 34 or 96 or 97 or 98;
+            lowSamples.Add((t, isDip ? 0.13 : 0.20));
+        }
+
+        double lowThreshold = BlinkDetector.ComputeAdaptiveThreshold(lowSamples.Select(s => s.Ear!.Value).ToList());
+        lowThreshold.Should().BeApproximately(0.156, 0.005);
+        BlinkDetector.DetectBlinks(lowSamples, sampleFps: 16.0, earThreshold: lowThreshold).Should().HaveCount(2);
+
+        // Slow drift: EAR sits steadily at 0.22 (below 0.26 threshold, but 0% drop vs local 1 s rolling median) -> 0 blinks
+        var driftSamples = new List<(double TimeSec, double? Ear)>(160);
+        for (int i = 0; i < 160; i++)
+        {
+            double t = Math.Round(i / 16.0, 3);
+            driftSamples.Add((t, 0.22));
+        }
+
+        BlinkDetector.DetectBlinks(driftSamples, sampleFps: 16.0, earThreshold: 0.26).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void VisionCueDetector_SmallFaceOrUnimodalEar_DisablesBlinkCuesWithQualityNote()
+    {
+        // Case 1: Small face (< MinFaceHeightForBlinkPx = 80 px)
+        var smallFaceSamples = new List<VisionSample>(300);
+        var blinks = new List<BlinkEvent>();
+        for (int i = 0; i < 300; i++)
+        {
+            double t = Math.Round(i * 0.2, 3);
+            double ear = (i % 15 == 0) ? 0.15 : 0.31;
+            smallFaceSamples.Add(new VisionSample(
+                TimeSec: t,
+                FaceFound: true,
+                Ear: ear,
+                YawDeg: 0.0,
+                PitchDeg: 0.0,
+                RollDeg: 0.0,
+                GazeX: 0.0,
+                GazeY: 0.0,
+                FaceBox: new FaceBox(200, 100, 50, 65),
+                IsBlink: false,
+                GazeDirection: "center",
+                HeadMotionDeg: 0.3,
+                FaceCount: 1));
+        }
+
+        for (double t = 2.0; t <= 58.0; t += 3.0)
+        {
+            blinks.Add(new BlinkEvent(t, t + 0.2, 0.15));
+        }
+
+        VisionCueDetectionResult smallFaceResult = VisionCueDetector.Detect(
+            smallFaceSamples,
+            blinks,
+            faceCoverage: 1.0,
+            multipleFacesDetected: false,
+            subjectFaceUncertain: false,
+            acousticBaseline: null,
+            settings: DefaultSettings(),
+            blinkSampleFps: 15.0);
+
+        smallFaceResult.Cues.Should().NotContain(c => c.Category == CueCategory.Blink);
+        smallFaceResult.BaselineBlinksPerMinute.Should().BeNull();
+        smallFaceResult.QualityNotes.Should().Contain(VisionCueDetector.BlinkDisabledUnresolvableNote);
+
+        // Case 2: Normal-sized face (140 px) but unimodal EAR distribution (no dips below threshold, 0 blinks)
+        var unimodalSamples = smallFaceSamples
+            .Select((s, idx) => s with
+            {
+                FaceBox = new FaceBox(200, 100, 105, 140),
+                Ear = 0.38 + (((idx % 5) - 2) * 0.015),
+            })
+            .ToList();
+
+        VisionCueDetectionResult unimodalResult = VisionCueDetector.Detect(
+            unimodalSamples,
+            blinks: [],
+            faceCoverage: 1.0,
+            multipleFacesDetected: true,
+            subjectFaceUncertain: true,
+            acousticBaseline: null,
+            settings: DefaultSettings(),
+            blinkSampleFps: 16.0);
+
+        unimodalResult.Cues.Should().NotContain(c => c.Category == CueCategory.Blink);
+        unimodalResult.BaselineBlinksPerMinute.Should().BeNull();
+        unimodalResult.QualityNotes.Should().Contain(VisionCueDetector.BlinkDisabledUnresolvableNote);
+    }
+
+    [Fact]
     public void VisionCueDetector_FourFpsBlinkStream_DisablesBlinkCuesWithQualityNote()
     {
         // 60 s at 4 fps = 240 samples, with plenty of synthetic blink events passed in

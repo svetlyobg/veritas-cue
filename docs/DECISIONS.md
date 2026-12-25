@@ -102,3 +102,10 @@ This file records technical decisions and spike verification results referenced 
   - `bg-multiple.mp4` (300.00 s, 1920×1080, 16 fps, no faces): eff `4.00 fps` (1,200 frames), blink `16.00 fps` (0 EAR samples, 0 blinks), `FaceCoverage = 0.000`, faces/frame `1200/0/0/0`, flags `[NoFace]`, `12.25 s` (**RTF 0.041×**).
   - `en-multiple.mp4` (300.00 s, 1920×1080, 16 fps): eff `4.00 fps` (1,200 frames), blink `16.00 fps` (4,800 EAR samples, 0 blinks), `FaceCoverage = 1.000`, faces/frame `0/0/0/1200`, median box `90.7×122.3 px`, median score `0.901`, flags `[MultipleFaces, SubjectUncertain]`, `26.79 s` (**RTF 0.089×**).
   - **Decision:** Keep dual-rate sampling (`SampleFps = 5.0`, `BlinkSampleFps = 15.0`) — CPU RTF stays `0.041–0.152×` across all 4 clips, no-face clip has `0.000` coverage with zero false positives, and `vision.json` now records actual realized `SampleFps` and `BlinkSampleFps`.
+- **M8 adaptive blink calibration (`vcue vision-bench`):**
+  - Replaced fixed `EAR < 0.21` with per-subject adaptive threshold (`baseline median EAR × 0.78`, clamped `[0.12, 0.26]`) plus local 1 s rolling median drop ratio (`>= 18%` at nadir, `>= 8%` on shoulders) and unimodal/small-face disable guard (`"Blink detection disabled (face too small / eyes not resolvable)"`).
+  - Per-clip results (aggregate numbers only):
+    - `samples/bg.mp4`: SubjectFaceHeight `148.8 px`, EAR `median=0.3330 p5=0.2474 p95=0.4184 min=0.1512`, adaptive thr `0.2597` → **26 blinks (`13.0/min` over 120.0 s)** (was `1.5/min`).
+    - `samples/en.webm`: SubjectFaceHeight `454.8 px`, EAR `median=0.2850 p5=0.2052 p95=0.3780 min=0.1132`, adaptive thr `0.2269` → **18 blinks (`16.5/min` over 65.4 s)** (was `9.2/min`).
+    - `samples/bg-multiple.mp4`: `FaceCoverage 0.000`, `[NoFace]`.
+    - `samples/en-multiple.mp4`: SubjectFaceHeight `141.7 px`, EAR `median=0.3808 p5=0.2959 p95=0.4609 min=0.1849`, adaptive thr `0.2600` → 5 blinks (`1.0/min` over 300.0 s), unimodal/unresolvable guard triggers `"Blink detection disabled (face too small / eyes not resolvable)"` and disables blink cues.

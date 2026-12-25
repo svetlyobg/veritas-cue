@@ -7,11 +7,19 @@ public sealed record BlinkEvent(double StartSec, double EndSec, double MinEar);
 
 /// <summary>
 /// Eye Aspect Ratio (EAR) calculation and blink event detection (SPEC §3.3, §6.8).
-/// Blink = EAR &lt; 0.21 for a short consecutive run of sampled frames.
+/// Uses a per-subject adaptive EAR threshold plus a minimum drop ratio vs. the local 1 s rolling median,
+/// requiring at least 2 consecutive sub-threshold samples per blink.
 /// </summary>
 public static class BlinkDetector
 {
     public const double DefaultEarThreshold = 0.21;
+    public const double MinAdaptiveEarThreshold = 0.12;
+    public const double MaxAdaptiveEarThreshold = 0.26;
+    public const double AdaptiveMedianFactor = 0.78;
+    public const double AdaptiveMadMultiplier = 3.0;
+    public const double DefaultMinLocalDropRatio = 0.18;
+    public const double ShoulderLocalDropRatio = 0.08;
+    public const double LocalMedianWindowSec = 1.0;
     public const double MinFaceHeightForBlinkPx = 80.0;
 
     /// <summary>
@@ -70,13 +78,32 @@ public static class BlinkDetector
     }
 
     /// <summary>
+    /// Computes a per-subject adaptive EAR threshold from the subject's EAR distribution:
+    /// baseline median EAR × 0.78, clamped to [0.12, 0.26].
+    /// </summary>
+    public static double ComputeAdaptiveThreshold(IReadOnlyList<double> earValues)
+    {
+        if (earValues.Count < 10)
+        {
+            return DefaultEarThreshold;
+        }
+
+        double median = RobustStats.Median(earValues);
+        double raw = median * AdaptiveMedianFactor;
+        return Math.Round(Math.Clamp(raw, MinAdaptiveEarThreshold, MaxAdaptiveEarThreshold), 4);
+    }
+
+    /// <summary>
     /// Detects discrete blink events from a time-ordered sequence of EAR samples.
-    /// Requires at least 2 consecutive sub-threshold samples so single-frame glitches are never counted.
+    /// Requires at least 2 consecutive samples below <paramref name="earThreshold"/> (and below the local
+    /// 1 s rolling median) with a nadir drop of at least <paramref name="minLocalDropRatio"/> vs. the local
+    /// 1 s rolling median EAR.
     /// </summary>
     public static IReadOnlyList<BlinkEvent> DetectBlinks(
         IReadOnlyList<(double TimeSec, double? Ear)> samples,
         double sampleFps,
-        double earThreshold = DefaultEarThreshold)
+        double earThreshold = DefaultEarThreshold,
+        double minLocalDropRatio = DefaultMinLocalDropRatio)
     {
         if (samples.Count == 0)
         {
@@ -86,10 +113,18 @@ public static class BlinkDetector
         const int minRun = 2;
         int maxRun = Math.Max(3, (int)Math.Ceiling(0.65 * Math.Max(1.0, sampleFps)));
         double maxGapSec = Math.Max(0.25, 2.5 / Math.Max(1.0, sampleFps));
+        double halfLocalWindowSec = LocalMedianWindowSec * 0.5;
+        double clampedDropRatio = Math.Clamp(minLocalDropRatio, 0.0, 0.8);
+        double maxNadirRatio = 1.0 - clampedDropRatio;
+        double maxShoulderRatio = 1.0 - Math.Min(clampedDropRatio, ShoulderLocalDropRatio);
 
         var blinks = new List<BlinkEvent>();
+        var localWindow = new List<double>(32);
+        int winLeft = 0;
+        int winRight = 0;
         int runStart = -1;
         double minEar = double.MaxValue;
+        double minEarLocalRatio = double.MaxValue;
         double prevTime = 0.0;
 
         void FlushRun(int endIdx)
@@ -100,7 +135,8 @@ public static class BlinkDetector
             }
 
             int runLen = endIdx - runStart + 1;
-            if (runLen >= minRun && runLen <= maxRun)
+            bool meetsDrop = clampedDropRatio <= 0.0 || minEarLocalRatio <= maxNadirRatio;
+            if (runLen >= minRun && runLen <= maxRun && meetsDrop)
             {
                 blinks.Add(new BlinkEvent(
                     samples[runStart].TimeSec,
@@ -110,12 +146,57 @@ public static class BlinkDetector
 
             runStart = -1;
             minEar = double.MaxValue;
+            minEarLocalRatio = double.MaxValue;
         }
 
         for (int i = 0; i < samples.Count; i++)
         {
             (double t, double? ear) = samples[i];
-            bool isLow = ear.HasValue && ear.Value < earThreshold;
+
+            while (winLeft < samples.Count && samples[winLeft].TimeSec < t - halfLocalWindowSec)
+            {
+                winLeft++;
+            }
+
+            while (winRight < samples.Count && samples[winRight].TimeSec <= t + halfLocalWindowSec)
+            {
+                winRight++;
+            }
+
+            bool isLow = false;
+            double localRatio = 0.0;
+            if (ear.HasValue && ear.Value < earThreshold)
+            {
+                if (clampedDropRatio <= 0.0)
+                {
+                    isLow = true;
+                }
+                else
+                {
+                    localWindow.Clear();
+                    for (int k = winLeft; k < winRight; k++)
+                    {
+                        if (samples[k].Ear.HasValue)
+                        {
+                            localWindow.Add(samples[k].Ear!.Value);
+                        }
+                    }
+
+                    if (localWindow.Count >= 3)
+                    {
+                        double localMedian = RobustStats.Median(localWindow);
+                        if (localMedian > 0.0)
+                        {
+                            localRatio = ear.Value / localMedian;
+                            isLow = localRatio <= maxShoulderRatio;
+                        }
+                    }
+                    else
+                    {
+                        isLow = true;
+                    }
+                }
+            }
 
             if (runStart >= 0 && (t - prevTime) > maxGapSec)
             {
@@ -128,10 +209,19 @@ public static class BlinkDetector
                 {
                     runStart = i;
                     minEar = ear!.Value;
+                    minEarLocalRatio = localRatio;
                 }
-                else if (ear!.Value < minEar)
+                else
                 {
-                    minEar = ear.Value;
+                    if (ear!.Value < minEar)
+                    {
+                        minEar = ear.Value;
+                    }
+
+                    if (localRatio < minEarLocalRatio)
+                    {
+                        minEarLocalRatio = localRatio;
+                    }
                 }
             }
             else if (runStart >= 0)
@@ -151,8 +241,9 @@ public static class BlinkDetector
     }
 
     /// <summary>
-    /// Checks whether baseline EAR values show reliable open-eye vs blink separation (SPEC §6.8).
-    /// Returns false when glasses/occlusion collapse EAR variance or hold EAR persistently below threshold.
+    /// Checks whether EAR values show reliable open-eye vs. blink separation (SPEC §6.8).
+    /// Returns false when glasses/occlusion/small face collapse EAR into a flat or unimodal distribution
+    /// with no resolvable closed-eye tail below <paramref name="earThreshold"/>.
     /// </summary>
     public static bool IsBaselineEarReliable(
         IReadOnlyList<double> baselineEars,
@@ -175,7 +266,24 @@ public static class BlinkDetector
 
         // Reject degenerate/flat or severely occluded EAR streams.
         double spread = p90 - p10;
-        return spread >= 0.015;
+        if (spread < 0.015)
+        {
+            return false;
+        }
+
+        // Require a resolvable lower tail (closed-eye / blink dips) below the adaptive threshold.
+        // A unimodal open-eye distribution with < 1.5% of samples below threshold cannot support blink detection.
+        int belowCount = 0;
+        for (int i = 0; i < baselineEars.Count; i++)
+        {
+            if (baselineEars[i] < earThreshold)
+            {
+                belowCount++;
+            }
+        }
+
+        double belowFraction = (double)belowCount / baselineEars.Count;
+        return belowCount >= 2 && belowFraction >= 0.015;
     }
 
     private static double Distance(Point2f a, Point2f b)

@@ -26,7 +26,16 @@ public sealed record VisionBenchmarkResult(
     int Faces3PlusCount,
     double? MedianFaceWidthPx,
     double? MedianFaceHeightPx,
+    double? SubjectMedianFaceHeightPx,
     double? MedianDetectionScore,
+    double? EarMedian,
+    double? EarP5,
+    double? EarP95,
+    double? EarMin,
+    double? EarMad,
+    double? AdaptiveEarThreshold,
+    double FaceVisibleSec,
+    double? BlinksPerMin,
     double ElapsedSec,
     double Rtf);
 
@@ -240,21 +249,38 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             ? Math.Round((double)faceFoundCount / rawSamples.Count, 3)
             : 0.0;
 
-        // Detect blinks on the dense EAR stream and annotate IsBlink on timeline samples.
-        IReadOnlyList<BlinkEvent> blinks = summary.EffectiveBlinkFps >= VisionCueDetector.MinBlinkSampleFps
-            ? BlinkDetector.DetectBlinks(denseEarSeries, summary.EffectiveBlinkFps)
-            : [];
+        // Compute per-subject adaptive EAR threshold from baseline (or all subject) EAR samples.
+        double startTime = rawSamples.Count > 0 ? rawSamples[0].TimeSec : 0.0;
+        double baselineStart = acousticBaseline?.WindowStartSec ?? startTime;
+        double baselineEnd = acousticBaseline?.WindowEndSec ?? (startTime + Math.Max(15.0, settings.BaselineSec));
 
-        double halfSampleStepSec = summary.EffectiveSampleFps > 0.1
-            ? 0.5 / summary.EffectiveSampleFps
-            : 0.125;
-        List<VisionSample> annotatedSamples = AnnotateBlinks(rawSamples, blinks, halfSampleStepSec);
+        List<double> subjectEars = denseEarSeries
+            .Where(s => s.Ear.HasValue)
+            .Select(s => s.Ear!.Value)
+            .ToList();
+        List<double> baselineEars = denseEarSeries
+            .Where(s => s.TimeSec >= baselineStart && s.TimeSec <= baselineEnd && s.Ear.HasValue)
+            .Select(s => s.Ear!.Value)
+            .ToList();
+        if (baselineEars.Count < 10)
+        {
+            baselineEars = subjectEars;
+        }
+
+        double? adaptiveEarThreshold = subjectEars.Count >= 10
+            ? BlinkDetector.ComputeAdaptiveThreshold(baselineEars)
+            : null;
+
+        // Detect blinks on the dense EAR stream using the per-subject adaptive threshold + local 1 s drop ratio.
+        IReadOnlyList<BlinkEvent> blinks = summary.EffectiveBlinkFps >= VisionCueDetector.MinBlinkSampleFps && adaptiveEarThreshold.HasValue
+            ? BlinkDetector.DetectBlinks(denseEarSeries, summary.EffectiveBlinkFps, adaptiveEarThreshold.Value)
+            : [];
 
         bool multipleFacesDetected = rawSamples.Count > 0 && ((double)multiFaceCount / rawSamples.Count) >= 0.05;
         bool subjectFaceUncertain = faceFoundCount > 0 && ((double)uncertainCount / faceFoundCount) >= 0.15;
 
         VisionCueDetectionResult detection = VisionCueDetector.Detect(
-            annotatedSamples,
+            rawSamples,
             blinks,
             faceCoverage,
             multipleFacesDetected,
@@ -262,7 +288,15 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             acousticBaseline,
             settings,
             blinkSampleFps: summary.EffectiveBlinkFps,
-            denseEarSamples: denseEarSeries);
+            denseEarSamples: denseEarSeries,
+            adaptiveEarThreshold: adaptiveEarThreshold);
+
+        double halfSampleStepSec = summary.EffectiveSampleFps > 0.1
+            ? 0.5 / summary.EffectiveSampleFps
+            : 0.125;
+        List<VisionSample> annotatedSamples = detection.BaselineBlinksPerMinute.HasValue
+            ? AnnotateBlinks(rawSamples, blinks, halfSampleStepSec)
+            : rawSamples;
 
         var analysis = new VisionAnalysis(
             SchemaVersion: VeritasJson.SchemaVersion,
@@ -280,6 +314,18 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
         double elapsedSec = sw.Elapsed.TotalSeconds;
         double rtf = summary.DurationSec > 0.1 ? elapsedSec / summary.DurationSec : 0.0;
 
+        List<double> subjectFaceHeights = annotatedSamples
+            .Where(s => s.FaceFound && s.FaceBox is not null)
+            .Select(s => s.FaceBox!.Height)
+            .ToList();
+        double? earMedian = subjectEars.Count > 0 ? Math.Round(RobustStats.Median(subjectEars), 4) : null;
+        double? earP5 = subjectEars.Count > 0 ? Math.Round(RobustStats.Percentile(subjectEars, 5), 4) : null;
+        double? earP95 = subjectEars.Count > 0 ? Math.Round(RobustStats.Percentile(subjectEars, 95), 4) : null;
+        double? earMin = subjectEars.Count > 0 ? Math.Round(subjectEars.Min(), 4) : null;
+        double? earMad = earMedian.HasValue ? Math.Round(RobustStats.Mad(subjectEars, earMedian.Value), 4) : null;
+        double faceVisibleSec = summary.DurationSec * faceCoverage;
+        double? blinksPerMin = faceVisibleSec >= 1.0 ? Math.Round(blinks.Count / (faceVisibleSec / 60.0), 2) : null;
+
         return new VisionBenchmarkResult(
             Analysis: analysis,
             DurationSec: summary.DurationSec,
@@ -289,7 +335,7 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             EffectiveSampleFps: summary.EffectiveSampleFps,
             EffectiveBlinkFps: summary.EffectiveBlinkFps,
             SampledFrames: rawSamples.Count,
-            BlinkSamples: denseEarSeries.Count(s => s.Ear.HasValue),
+            BlinkSamples: subjectEars.Count,
             BlinkEventsCount: blinks.Count,
             Faces0Count: faces0,
             Faces1Count: faces1,
@@ -297,7 +343,16 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             Faces3PlusCount: faces3Plus,
             MedianFaceWidthPx: faceWidths.Count > 0 ? Math.Round(RobustStats.Median(faceWidths), 1) : null,
             MedianFaceHeightPx: faceHeights.Count > 0 ? Math.Round(RobustStats.Median(faceHeights), 1) : null,
+            SubjectMedianFaceHeightPx: subjectFaceHeights.Count > 0 ? Math.Round(RobustStats.Median(subjectFaceHeights), 1) : null,
             MedianDetectionScore: detectionScores.Count > 0 ? Math.Round(RobustStats.Median(detectionScores), 3) : null,
+            EarMedian: earMedian,
+            EarP5: earP5,
+            EarP95: earP95,
+            EarMin: earMin,
+            EarMad: earMad,
+            AdaptiveEarThreshold: adaptiveEarThreshold,
+            FaceVisibleSec: Math.Round(faceVisibleSec, 2),
+            BlinksPerMin: blinksPerMin,
             ElapsedSec: Math.Round(elapsedSec, 2),
             Rtf: Math.Round(rtf, 4));
     }
