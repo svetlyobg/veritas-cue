@@ -1,0 +1,363 @@
+using FluentAssertions;
+using OpenCvSharp;
+using VeritasCue.Core.Fusion;
+using VeritasCue.Core.Models;
+using VeritasCue.Core.Pipeline;
+using VeritasCue.Vision;
+using Xunit;
+
+namespace VeritasCue.Core.Tests;
+
+public sealed class VisionUnitTests
+{
+    [Fact]
+    public void BlinkDetector_ComputeEar_DistinguishesOpenAndClosedEyes()
+    {
+        Point2f[] openLandmarks = CreateSyntheticLandmarks(eyeOpenPx: 8f);
+        Point2f[] closedLandmarks = CreateSyntheticLandmarks(eyeOpenPx: 1.5f);
+
+        double? openEar = BlinkDetector.ComputeEar(openLandmarks);
+        double? closedEar = BlinkDetector.ComputeEar(closedLandmarks);
+
+        openEar.Should().HaveValue();
+        openEar!.Value.Should().BeGreaterThan(0.25);
+
+        closedEar.Should().HaveValue();
+        closedEar!.Value.Should().BeLessThan(0.12);
+    }
+
+    [Fact]
+    public void BlinkDetector_DetectBlinks_FindsDiscreteBlinksAt5Fps()
+    {
+        var samples = new List<(double TimeSec, double? Ear)>();
+        for (int i = 0; i < 50; i++)
+        {
+            double t = i * 0.2;
+            bool isBlinkFrame = i is 10 or 11 or 30;
+            samples.Add((t, isBlinkFrame ? 0.14 : 0.31));
+        }
+
+        IReadOnlyList<BlinkEvent> blinks = BlinkDetector.DetectBlinks(samples, sampleFps: 5.0);
+
+        blinks.Should().HaveCount(2);
+        blinks[0].StartSec.Should().BeApproximately(2.0, 0.01);
+        blinks[0].EndSec.Should().BeApproximately(2.2, 0.01);
+        blinks[1].StartSec.Should().BeApproximately(6.0, 0.01);
+    }
+
+    [Fact]
+    public void BlinkDetector_IsBaselineEarReliable_RejectsFlatOrOccludedEar()
+    {
+        double[] occluded = Enumerable.Repeat(0.17, 30).ToArray();
+        double[] flat = Enumerable.Repeat(0.30, 30).ToArray();
+        double[] healthy = Enumerable.Range(0, 30).Select(i => i % 10 == 0 ? 0.15 : 0.30 + ((i % 3) * 0.01)).ToArray();
+
+        BlinkDetector.IsBaselineEarReliable(occluded).Should().BeFalse();
+        BlinkDetector.IsBaselineEarReliable(flat).Should().BeFalse();
+        BlinkDetector.IsBaselineEarReliable(healthy).Should().BeTrue();
+    }
+
+    [Fact]
+    public void HeadPoseEstimator_FrontalCanonicalPoints_ProducesSmallAngles()
+    {
+        Point2f[] landmarks = CreateSyntheticLandmarks(eyeOpenPx: 8f);
+
+        HeadPose? pose = HeadPoseEstimator.Estimate(landmarks, frameWidth: 640, frameHeight: 480);
+
+        pose.Should().NotBeNull();
+        Math.Abs(pose!.YawDeg).Should().BeLessThan(25.0);
+        Math.Abs(pose.RollDeg).Should().BeLessThan(15.0);
+
+        double delta = HeadPoseEstimator.ComputeAngularDeltaDeg(
+            new HeadPose(0, 0, 0),
+            new HeadPose(3, 4, 0));
+        delta.Should().BeApproximately(5.0, 0.01);
+    }
+
+    [Fact]
+    public void GazeEstimator_SyntheticEyeBlobs_DetectsLeftRightAndCenter()
+    {
+        Point2f[] landmarks = CreateSyntheticLandmarks(eyeOpenPx: 10f);
+
+        using Mat leftFrame = DrawSyntheticEyeFrame(landmarks, blobShiftX: -7);
+        using Mat rightFrame = DrawSyntheticEyeFrame(landmarks, blobShiftX: +7);
+        using Mat centerFrame = DrawSyntheticEyeFrame(landmarks, blobShiftX: 0);
+
+        var neutralPose = new HeadPose(0, 0, 0);
+        GazeEstimate? left = GazeEstimator.Estimate(leftFrame, landmarks, neutralPose);
+        GazeEstimate? right = GazeEstimator.Estimate(rightFrame, landmarks, neutralPose);
+        GazeEstimate? center = GazeEstimator.Estimate(centerFrame, landmarks, neutralPose);
+
+        left.Should().NotBeNull();
+        right.Should().NotBeNull();
+        center.Should().NotBeNull();
+
+        left!.GazeXDeg.Should().BeLessThan(-5.0);
+        right!.GazeXDeg.Should().BeGreaterThan(5.0);
+        Math.Abs(center!.GazeXDeg).Should().BeLessThan(5.0);
+        center.Direction.Should().Be("center");
+    }
+
+    [Fact]
+    public void SubjectFaceTracker_MarksUncertaintyWhenTwoComparableFacesPresent()
+    {
+        var tracker = new SubjectFaceTracker();
+
+        var centerFace = MakeDetectedFace(240, 140, 160, 180);
+        var smallCornerFace = MakeDetectedFace(10, 10, 50, 55);
+        var peerFace = MakeDetectedFace(320, 140, 155, 175);
+
+        SubjectFaceSelection certain = tracker.Select([centerFace, smallCornerFace], 640, 480);
+        certain.Subject.Should().Be(centerFace);
+        certain.FaceCount.Should().Be(2);
+        certain.IsUncertain.Should().BeFalse();
+
+        SubjectFaceSelection uncertain = tracker.Select([centerFace, peerFace], 640, 480);
+        uncertain.Subject.Should().NotBeNull();
+        uncertain.FaceCount.Should().Be(2);
+        uncertain.IsUncertain.Should().BeTrue();
+    }
+
+    [Fact]
+    public void VisionCueDetector_LowFaceCoverage_EmitsNoCuesAndQualityNote()
+    {
+        var samples = Enumerable.Range(0, 100)
+            .Select(i => new VisionSample(i * 0.2, FaceFound: i < 30, Ear: null, YawDeg: null, PitchDeg: null, RollDeg: null, GazeX: null, GazeY: null))
+            .ToList();
+
+        VisionCueDetectionResult result = VisionCueDetector.Detect(
+            samples,
+            blinks: [],
+            faceCoverage: 0.30,
+            multipleFacesDetected: false,
+            subjectFaceUncertain: false,
+            acousticBaseline: null,
+            settings: DefaultSettings());
+
+        result.Cues.Should().BeEmpty();
+        result.QualityFlags.Should().Contain(QualityFlag.NoFace);
+        result.QualityNotes.Should().Contain(VisionCueDetector.InsufficientFaceNote);
+    }
+
+    [Fact]
+    public void VisionCueDetector_DetectsBlinkHeadMotionAndGazeCues_WithNeutralWordingAndUncertaintyPenalty()
+    {
+        // 60 s at 5 fps = 300 samples
+        var samples = new List<VisionSample>(300);
+        var blinks = new List<BlinkEvent>();
+
+        for (int i = 0; i < 300; i++)
+        {
+            double t = Math.Round(i * 0.2, 3);
+            bool inHighMotionWindow = t is >= 35.0 and <= 45.0;
+            bool inGazeShiftWindow = t is >= 48.0 and <= 52.0;
+
+            double ear = (i % 20 == 0) ? 0.16 : 0.31 + ((i % 3) * 0.01);
+            double motion = inHighMotionWindow ? 8.5 : 0.4;
+            double gazeX = inGazeShiftWindow ? 24.0 : 0.5;
+            double gazeY = 0.0;
+
+            samples.Add(new VisionSample(
+                TimeSec: t,
+                FaceFound: true,
+                Ear: ear,
+                YawDeg: inGazeShiftWindow ? 22.0 : 0.0,
+                PitchDeg: 0.0,
+                RollDeg: 0.0,
+                GazeX: gazeX,
+                GazeY: gazeY,
+                FaceBox: new FaceBox(200, 100, 140, 160),
+                IsBlink: false,
+                GazeDirection: inGazeShiftWindow ? "right" : "center",
+                HeadMotionDeg: motion,
+                FaceCount: 1));
+        }
+
+        // Baseline (0..30s): ~1 blink every 5s (~12/min); Spike (35..45s): 7 blinks in 10s (42/min)
+        for (double t = 2.0; t <= 28.0; t += 5.0)
+        {
+            blinks.Add(new BlinkEvent(t, t + 0.2, 0.15));
+        }
+
+        for (double t = 36.0; t <= 43.0; t += 1.0)
+        {
+            blinks.Add(new BlinkEvent(t, t + 0.2, 0.15));
+        }
+
+        AnalysisSettings settings = DefaultSettings();
+        VisionCueDetectionResult certain = VisionCueDetector.Detect(
+            samples,
+            blinks,
+            faceCoverage: 1.0,
+            multipleFacesDetected: false,
+            subjectFaceUncertain: false,
+            acousticBaseline: null,
+            settings: settings);
+
+        certain.Cues.Should().Contain(c => c.Category == CueCategory.Blink);
+        certain.Cues.Should().Contain(c => c.Category == CueCategory.HeadMovement);
+        certain.Cues.Should().Contain(c => c.Category == CueCategory.Gaze);
+
+        // §8 compliance check: no prohibited wording anywhere in titles or explanations.
+        string[] forbidden = ["lie", "lying", "deception", "guilty", "nervous", "pupil", "pulse", "rppg", "emotion"];
+        foreach (Cue cue in certain.Cues)
+        {
+            string combined = $"{cue.Title} {cue.Explanation}".ToLowerInvariant();
+            foreach (string word in forbidden)
+            {
+                combined.Should().NotContain(word);
+            }
+        }
+
+        VisionCueDetectionResult uncertain = VisionCueDetector.Detect(
+            samples,
+            blinks,
+            faceCoverage: 1.0,
+            multipleFacesDetected: true,
+            subjectFaceUncertain: true,
+            acousticBaseline: null,
+            settings: settings);
+
+        uncertain.QualityFlags.Should().Contain(QualityFlag.MultipleFaces);
+        uncertain.QualityFlags.Should().Contain(QualityFlag.SubjectUncertain);
+        uncertain.QualityNotes.Should().Contain(VisionCueDetector.UncertainSubjectFaceNote);
+
+        Cue certainBlink = certain.Cues.First(c => c.Category == CueCategory.Blink);
+        Cue uncertainBlink = uncertain.Cues.First(c => c.Category == CueCategory.Blink);
+        uncertainBlink.Confidence.Should().BeLessThan(certainBlink.Confidence);
+    }
+
+    [Fact]
+    public void FrameSampler_SyntheticVideo_SamplesAdaptivelyUsingPosMsec()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vcue-vision-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string videoPath = Path.Combine(tempDir, "synthetic.avi");
+
+        try
+        {
+            using (var writer = new VideoWriter(videoPath, FourCC.MJPG, 15.0, new Size(320, 240)))
+            {
+                writer.IsOpened().Should().BeTrue();
+                using var frame = new Mat(240, 320, MatType.CV_8UC3, new Scalar(30, 30, 30));
+                for (int i = 0; i < 30; i++)
+                {
+                    Cv2.Circle(frame, new Point(160, 120), 40, new Scalar(200, 180, 160), -1);
+                    writer.Write(frame);
+                }
+            }
+
+            var sampler = new FrameSampler();
+            var timestamps = new List<double>();
+            double effFps = sampler.Sample(videoPath, targetFps: 5.0, f => timestamps.Add(f.TimeSec));
+
+            effFps.Should().BeApproximately(5.0, 0.5);
+            timestamps.Should().HaveCountGreaterThanOrEqualTo(5);
+            timestamps.Should().HaveCountLessThanOrEqualTo(14);
+            timestamps.Should().BeInAscendingOrder();
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void JobStore_VisionStageHash_InvalidatesOnlyVisionAndFusion()
+    {
+        AnalysisSettings s1 = DefaultSettings() with { EnableVision = false };
+        AnalysisSettings s2 = s1 with { EnableVision = true };
+
+        string ac1 = JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, s1);
+        string ac2 = JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, s2);
+        string vis1 = JobStore.ComputeStageSettingsHash(PipelineStage.Vision, s1);
+        string vis2 = JobStore.ComputeStageSettingsHash(PipelineStage.Vision, s2);
+        string visFps = JobStore.ComputeStageSettingsHash(PipelineStage.Vision, s2, new StageHashContext(VisionSampleFps: 10.0));
+        string fus1 = JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, s1);
+        string fus2 = JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, s2);
+
+        ac1.Should().Be(ac2);
+        vis1.Should().NotBe(vis2);
+        vis2.Should().NotBe(visFps);
+        fus1.Should().NotBe(fus2);
+    }
+
+    [Fact]
+    public void CueFusionService_FaceLane_ShownOnlyWhenFaceCoverageAtLeastHalf()
+    {
+        var lowCoverage = new VisionAnalysis("1.0", 5.0, [QualityFlag.NoFace], 0.45, [], []);
+        var highCoverage = new VisionAnalysis("1.0", 5.0, [QualityFlag.Ok], 0.85, [], []);
+
+        IReadOnlyList<TimelineLane> lanesLow = CueFusionService.BuildLanes([], lowCoverage);
+        IReadOnlyList<TimelineLane> lanesHigh = CueFusionService.BuildLanes([], highCoverage);
+
+        lanesLow.Should().NotContain(l => l.Name == "Face");
+        lanesHigh.Should().Contain(l => l.Name == "Face");
+    }
+
+    private static AnalysisSettings DefaultSettings() => new(
+        LanguageMode.AutoCodeSwitch,
+        "ggml-large-v3-turbo-q5_0.bin",
+        Denoise: false,
+        EnableVision: true,
+        EnableLlm: false,
+        BaselineSec: 30.0,
+        SubjectRanges: null,
+        Llm: null,
+        Thresholds: new Thresholds());
+
+    private static DetectedFace MakeDetectedFace(double x, double y, double w, double h) => new(
+        new FaceBox(x, y, w, h),
+        0.95f,
+        new Point2f((float)(x + (w * 0.35)), (float)(y + (h * 0.35))),
+        new Point2f((float)(x + (w * 0.65)), (float)(y + (h * 0.35))),
+        new Point2f((float)(x + (w * 0.50)), (float)(y + (h * 0.55))),
+        new Point2f((float)(x + (w * 0.38)), (float)(y + (h * 0.75))),
+        new Point2f((float)(x + (w * 0.62)), (float)(y + (h * 0.75))));
+
+    private static Point2f[] CreateSyntheticLandmarks(float eyeOpenPx)
+    {
+        var pts = new Point2f[68];
+        float halfH = eyeOpenPx * 0.5f;
+
+        // Canonical 6 points for SolvePnP (frontal face centered at 320, 240)
+        pts[30] = new Point2f(320f, 240f); // Nose tip
+        pts[8] = new Point2f(320f, 340f);  // Chin
+        pts[48] = new Point2f(275f, 290f); // Left mouth corner
+        pts[54] = new Point2f(365f, 290f); // Right mouth corner
+
+        // Left eye (36..41), width = 30px
+        pts[36] = new Point2f(255f, 195f);
+        pts[37] = new Point2f(265f, 195f - halfH);
+        pts[38] = new Point2f(275f, 195f - halfH);
+        pts[39] = new Point2f(285f, 195f);
+        pts[40] = new Point2f(275f, 195f + halfH);
+        pts[41] = new Point2f(265f, 195f + halfH);
+
+        // Right eye (42..47), width = 30px
+        pts[42] = new Point2f(355f, 195f);
+        pts[43] = new Point2f(365f, 195f - halfH);
+        pts[44] = new Point2f(375f, 195f - halfH);
+        pts[45] = new Point2f(385f, 195f);
+        pts[46] = new Point2f(375f, 195f + halfH);
+        pts[47] = new Point2f(365f, 195f + halfH);
+
+        return pts;
+    }
+
+    private static Mat DrawSyntheticEyeFrame(Point2f[] landmarks, int blobShiftX)
+    {
+        var gray = new Mat(480, 640, MatType.CV_8UC1, new Scalar(220));
+        int leftCenterX = (int)((landmarks[36].X + landmarks[39].X) * 0.5f) + blobShiftX;
+        int leftCenterY = (int)landmarks[36].Y;
+        int rightCenterX = (int)((landmarks[42].X + landmarks[45].X) * 0.5f) + blobShiftX;
+        int rightCenterY = (int)landmarks[42].Y;
+
+        Cv2.Circle(gray, new Point(leftCenterX, leftCenterY), 4, new Scalar(20), -1);
+        Cv2.Circle(gray, new Point(rightCenterX, rightCenterY), 4, new Scalar(20), -1);
+        return gray;
+    }
+}

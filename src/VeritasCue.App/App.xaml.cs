@@ -17,6 +17,7 @@ using VeritasCue.Llm;
 using VeritasCue.Media;
 using VeritasCue.Reporting;
 using VeritasCue.Transcription;
+using VeritasCue.Vision;
 
 namespace VeritasCue.App;
 
@@ -58,6 +59,7 @@ public partial class App : Application
             builder.Services.Configure<YtDlpOptions>(builder.Configuration.GetSection(YtDlpOptions.SectionName));
             builder.Services.Configure<WhisperOptions>(builder.Configuration.GetSection(WhisperOptions.SectionName));
             builder.Services.Configure<DiarizationOptions>(builder.Configuration.GetSection(DiarizationOptions.SectionName));
+            builder.Services.Configure<VisionOptions>(builder.Configuration.GetSection(VisionOptions.SectionName));
             builder.Services.Configure<LlmOptions>(builder.Configuration.GetSection(LlmOptions.SectionName));
 
             builder.Services.AddSingleton(_ => new JobStore());
@@ -65,6 +67,7 @@ public partial class App : Application
             builder.Services.AddVeritasTranscription();
             builder.Services.AddVeritasDiarization();
             builder.Services.AddVeritasAcoustics();
+            builder.Services.AddVeritasVision();
             builder.Services.AddVeritasLlm();
             builder.Services.AddSingleton<CueFusionService>();
             builder.Services.AddVeritasReporting();

@@ -968,6 +968,55 @@
                   "number",
                   "null"
                 ]
+              },
+              "faceBox": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "width": {
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "width",
+                  "height"
+                ],
+                "default": null
+              },
+              "isBlink": {
+                "type": "boolean",
+                "default": false
+              },
+              "gazeDirection": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "headMotionDeg": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "faceCount": {
+                "type": "integer",
+                "default": 0
               }
             },
             "required": [
@@ -987,6 +1036,30 @@
           "items": {
             "$ref": "#/properties/acoustics/properties/cues/items"
           }
+        },
+        "baselineBlinksPerMinute": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "baselineHeadMotionDegPerSec": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "qualityNotes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
         }
       },
       "required": [

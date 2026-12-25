@@ -18,7 +18,12 @@ public sealed record StageHashContext(
     string? EmbeddingModelName = null,
     long? EmbeddingModelSizeBytes = null,
     string? SpeakerEditsHash = null,
-    string? ImportedSrtIdentity = null);
+    string? ImportedSrtIdentity = null,
+    double? VisionSampleFps = null,
+    string? FaceDetectorModelName = null,
+    long? FaceDetectorModelSizeBytes = null,
+    string? LandmarkModelName = null,
+    long? LandmarkModelSizeBytes = null);
 
 public sealed class JobStore
 {
@@ -143,6 +148,11 @@ public sealed class JobStore
                     $"subject={settings.SubjectSpeaker ?? "auto"}",
                     $"baseline={settings.BaselineSec.ToString("R", CultureInfo.InvariantCulture)}",
                     $"ranges={FormatRanges(settings.SubjectRanges)}",
+                    $"fps={(ctx.VisionSampleFps ?? 5.0).ToString("R", CultureInfo.InvariantCulture)}",
+                    $"faceModel={ctx.FaceDetectorModelName ?? "face_detection_yunet_2023mar.onnx"}",
+                    $"faceSize={ctx.FaceDetectorModelSizeBytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}",
+                    $"lbfModel={ctx.LandmarkModelName ?? "lbfmodel.yaml"}",
+                    $"lbfSize={ctx.LandmarkModelSizeBytes?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}",
                     $"blinkZ={settings.Thresholds.BlinkRateRobustZ.ToString("R", CultureInfo.InvariantCulture)}",
                     $"gazeDeg={settings.Thresholds.GazeShiftDeg.ToString("R", CultureInfo.InvariantCulture)}",
                     $"headZ={settings.Thresholds.HeadMotionRobustZ.ToString("R", CultureInfo.InvariantCulture)}")),

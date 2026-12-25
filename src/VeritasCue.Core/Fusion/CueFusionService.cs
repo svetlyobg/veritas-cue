@@ -63,9 +63,24 @@ public sealed class CueFusionService
             ? appVersion
             : GetDefaultAppVersion();
 
-        IReadOnlyList<string>? limitations = SrtReader.IsSrtImport(transcript)
-            ? [SrtReader.ImportedSrtLimitation]
-            : null;
+        var limitationList = new List<string>();
+        if (SrtReader.IsSrtImport(transcript))
+        {
+            limitationList.Add(SrtReader.ImportedSrtLimitation);
+        }
+
+        if (vision is { QualityNotes.Count: > 0 })
+        {
+            foreach (string note in vision.QualityNotes)
+            {
+                if (!string.IsNullOrWhiteSpace(note) && !limitationList.Contains(note, StringComparer.Ordinal))
+                {
+                    limitationList.Add(note);
+                }
+            }
+        }
+
+        IReadOnlyList<string>? limitations = limitationList.Count > 0 ? limitationList : null;
 
         return new AnalysisReport(
             SchemaVersion: VeritasJson.SchemaVersion,

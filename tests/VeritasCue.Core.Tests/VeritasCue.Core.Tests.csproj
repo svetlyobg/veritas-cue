@@ -8,6 +8,7 @@
     <ProjectReference Include="..\..\src\VeritasCue.Media\VeritasCue.Media.csproj" />
     <ProjectReference Include="..\..\src\VeritasCue.Transcription\VeritasCue.Transcription.csproj" />
     <ProjectReference Include="..\..\src\VeritasCue.Diarization\VeritasCue.Diarization.csproj" />
+    <ProjectReference Include="..\..\src\VeritasCue.Vision\VeritasCue.Vision.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />

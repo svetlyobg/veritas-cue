@@ -65,7 +65,9 @@ public sealed record FullPipelineResult(
     AnalysisReport Report,
     string ReportJsonPath,
     LinguisticAnalysis? Linguistics = null,
-    string? LinguisticsJsonPath = null);
+    string? LinguisticsJsonPath = null,
+    VisionAnalysis? Vision = null,
+    string? VisionJsonPath = null);
 
 public sealed class AnalysisPipeline
 {
@@ -79,11 +81,14 @@ public sealed class AnalysisPipeline
     public const string SpeakerEditsArtifact = "speaker-edits.json";
     public const string AttributedTranscriptArtifact = "transcript.attributed.json";
     public const string AcousticsArtifact = "acoustics.json";
+    public const string VisionArtifact = "vision.json";
     public const string LinguisticsArtifact = "linguistics.json";
     public const string ReportArtifact = "report.json";
 
     private const string DefaultSegmentationModel = "diarization/pyannote-segmentation-3-0.onnx";
     private const string DefaultEmbeddingModel = "diarization/wespeaker_en_voxceleb_resnet34.onnx";
+    private const string DefaultFaceDetectorModel = "vision/face_detection_yunet_2023mar.onnx";
+    private const string DefaultLandmarkModel = "vision/lbfmodel.yaml";
 
     private readonly IMediaAcquirer _mediaAcquirer;
     private readonly IMediaProbe _mediaProbe;
@@ -93,6 +98,7 @@ public sealed class AnalysisPipeline
     private readonly IToolLocator? _toolLocator;
     private readonly IAcousticAnalyzer? _acousticAnalyzer;
     private readonly ISpeakerDiarizer? _speakerDiarizer;
+    private readonly IVisionAnalyzer? _visionAnalyzer;
     private readonly ILinguisticAnalyzer? _linguisticAnalyzer;
     private readonly CueFusionService _cueFusionService;
 
@@ -106,7 +112,8 @@ public sealed class AnalysisPipeline
         IAcousticAnalyzer? acousticAnalyzer = null,
         ISpeakerDiarizer? speakerDiarizer = null,
         ILinguisticAnalyzer? linguisticAnalyzer = null,
-        CueFusionService? cueFusionService = null)
+        CueFusionService? cueFusionService = null,
+        IVisionAnalyzer? visionAnalyzer = null)
     {
         _mediaAcquirer = mediaAcquirer;
         _mediaProbe = mediaProbe;
@@ -116,6 +123,7 @@ public sealed class AnalysisPipeline
         _toolLocator = toolLocator;
         _acousticAnalyzer = acousticAnalyzer;
         _speakerDiarizer = speakerDiarizer;
+        _visionAnalyzer = visionAnalyzer;
         _linguisticAnalyzer = linguisticAnalyzer;
         _cueFusionService = cueFusionService ?? new CueFusionService();
     }
@@ -162,7 +170,7 @@ public sealed class AnalysisPipeline
         IProgress<PipelineProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        const int stageCount = 8;
+        const int stageCount = 9;
         AcousticsPipelineResult ac = await RunThroughAcousticsInternalAsync(
             input,
             settings,
@@ -173,6 +181,7 @@ public sealed class AnalysisPipeline
         string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
         string speakerEditsHash = await ComputeSpeakerEditsHashAsync(ac.JobId, cancellationToken).ConfigureAwait(false);
         StageHashContext hashContext = BuildHashContext(settings, speakerEditsHash);
+        string visionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Vision, settings, hashContext);
         string linguisticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, settings, hashContext);
         string fusionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, settings, hashContext);
 
@@ -188,6 +197,125 @@ public sealed class AnalysisPipeline
 
         try
         {
+            // Stage 5: vision (optional)
+            VisionAnalysis? vision = null;
+            string? visionPath = null;
+
+            if (!settings.EnableVision || _visionAnalyzer is null || !ac.Probe.HasVideo)
+            {
+                await MarkStageAsync(
+                    ac.JobId,
+                    input,
+                    overallSettingsHash,
+                    stages,
+                    PipelineStage.Vision,
+                    StageStatus.Skipped,
+                    null,
+                    visionHash,
+                    null,
+                    cancellationToken).ConfigureAwait(false);
+
+                progress?.Report(new PipelineProgress(PipelineStage.Vision, 6, stageCount, 1.0, "Vision analysis skipped."));
+            }
+            else
+            {
+                if (CanResume(stages, PipelineStage.Vision, visionHash, ac.JobDirectory, VisionArtifact))
+                {
+                    vision = await _jobStore.ReadArtifactAsync(
+                        ac.JobId,
+                        VisionArtifact,
+                        VeritasJson.Context.VisionAnalysis,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                if (vision is null)
+                {
+                    await MarkStageAsync(
+                        ac.JobId,
+                        input,
+                        overallSettingsHash,
+                        stages,
+                        PipelineStage.Vision,
+                        StageStatus.Running,
+                        VisionArtifact,
+                        visionHash,
+                        null,
+                        cancellationToken).ConfigureAwait(false);
+
+                    var visionProgress = CreateStageProgress(progress, PipelineStage.Vision, 6, stageCount, "Analyzing facial cues...");
+                    try
+                    {
+                        vision = await _visionAnalyzer.AnalyzeAsync(
+                            ac.Source.LocalPath,
+                            ac.Acoustics.Baseline,
+                            settings,
+                            visionProgress,
+                            cancellationToken).ConfigureAwait(false);
+
+                        await _jobStore.WriteArtifactAsync(
+                            ac.JobId,
+                            VisionArtifact,
+                            vision,
+                            VeritasJson.Context.VisionAnalysis,
+                            cancellationToken).ConfigureAwait(false);
+
+                        await MarkStageAsync(
+                            ac.JobId,
+                            input,
+                            overallSettingsHash,
+                            stages,
+                            PipelineStage.Vision,
+                            StageStatus.Completed,
+                            VisionArtifact,
+                            visionHash,
+                            null,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        // SPEC §6.1: Stage 5 failure is non-fatal; report is still produced with NoFace quality flag.
+                        string detail = ex is VeritasCueException vce ? vce.UserMessage : ex.Message;
+                        vision = new VisionAnalysis(
+                            VeritasJson.SchemaVersion,
+                            SampleFps: 0.0,
+                            Quality: [QualityFlag.NoFace],
+                            FaceCoverage: 0.0,
+                            Samples: [],
+                            Cues: [],
+                            QualityNotes: [$"Vision analysis unavailable: {detail}"]);
+
+                        await _jobStore.WriteArtifactAsync(
+                            ac.JobId,
+                            VisionArtifact,
+                            vision,
+                            VeritasJson.Context.VisionAnalysis,
+                            cancellationToken).ConfigureAwait(false);
+
+                        await MarkStageAsync(
+                            ac.JobId,
+                            input,
+                            overallSettingsHash,
+                            stages,
+                            PipelineStage.Vision,
+                            StageStatus.Failed,
+                            VisionArtifact,
+                            visionHash,
+                            detail,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    progress?.Report(new PipelineProgress(PipelineStage.Vision, 6, stageCount, 1.0, "Resumed vision analysis."));
+                }
+
+                visionPath = Path.Combine(ac.JobDirectory, VisionArtifact);
+            }
+
             // Stage 6: linguistics
             LinguisticAnalysis? linguistics = null;
             string? linguisticsPath = null;
@@ -206,7 +334,7 @@ public sealed class AnalysisPipeline
                     null,
                     cancellationToken).ConfigureAwait(false);
 
-                progress?.Report(new PipelineProgress(PipelineStage.Linguistics, 6, stageCount, 1.0, "Linguistic analysis skipped."));
+                progress?.Report(new PipelineProgress(PipelineStage.Linguistics, 7, stageCount, 1.0, "Linguistic analysis skipped."));
             }
             else
             {
@@ -233,7 +361,7 @@ public sealed class AnalysisPipeline
                         null,
                         cancellationToken).ConfigureAwait(false);
 
-                    var lingProgress = CreateStageProgress(progress, PipelineStage.Linguistics, 6, stageCount, "Running linguistic analysis...");
+                    var lingProgress = CreateStageProgress(progress, PipelineStage.Linguistics, 7, stageCount, "Running linguistic analysis...");
                     try
                     {
                         linguistics = await _linguisticAnalyzer.AnalyzeAsync(
@@ -300,7 +428,7 @@ public sealed class AnalysisPipeline
                 }
                 else
                 {
-                    progress?.Report(new PipelineProgress(PipelineStage.Linguistics, 6, stageCount, 1.0, "Resumed linguistic analysis."));
+                    progress?.Report(new PipelineProgress(PipelineStage.Linguistics, 7, stageCount, 1.0, "Resumed linguistic analysis."));
                 }
 
                 linguisticsPath = Path.Combine(ac.JobDirectory, LinguisticsArtifact);
@@ -331,7 +459,7 @@ public sealed class AnalysisPipeline
                     null,
                     cancellationToken).ConfigureAwait(false);
 
-                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 7, stageCount, 0.0, "Fusing cues and building report..."));
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 8, stageCount, 0.0, "Fusing cues and building report..."));
 
                 report = _cueFusionService.Fuse(
                     ac.Source,
@@ -340,7 +468,7 @@ public sealed class AnalysisPipeline
                     ac.Transcript,
                     ac.Diarization,
                     ac.Acoustics,
-                    vision: null,
+                    vision: vision,
                     linguistics: linguistics);
 
                 await _jobStore.WriteArtifactAsync(
@@ -362,11 +490,11 @@ public sealed class AnalysisPipeline
                     null,
                     cancellationToken).ConfigureAwait(false);
 
-                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 7, stageCount, 1.0, "Fusion complete."));
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 8, stageCount, 1.0, "Fusion complete."));
             }
             else
             {
-                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 7, stageCount, 1.0, "Resumed fused report."));
+                progress?.Report(new PipelineProgress(PipelineStage.Fusion, 8, stageCount, 1.0, "Resumed fused report."));
             }
 
             string reportPath = Path.Combine(ac.JobDirectory, ReportArtifact);
@@ -385,7 +513,9 @@ public sealed class AnalysisPipeline
                 report,
                 reportPath,
                 linguistics,
-                linguisticsPath);
+                linguisticsPath,
+                vision,
+                visionPath);
         }
         catch (OperationCanceledException)
         {
@@ -1352,6 +1482,8 @@ public sealed class AnalysisPipeline
         long? whisperSize = TryGetWhisperModelSize(settings.WhisperModel);
         long? segSize = TryGetModelSize(DefaultSegmentationModel);
         long? embSize = TryGetModelSize(DefaultEmbeddingModel);
+        long? faceSize = TryGetModelSize(DefaultFaceDetectorModel);
+        long? lbfSize = TryGetModelSize(DefaultLandmarkModel);
         string? srtIdentity = TryGetFileIdentity(settings.ImportedSrtPath);
         return new StageHashContext(
             WhisperModelSizeBytes: whisperSize,
@@ -1360,7 +1492,11 @@ public sealed class AnalysisPipeline
             EmbeddingModelName: Path.GetFileName(DefaultEmbeddingModel),
             EmbeddingModelSizeBytes: embSize,
             SpeakerEditsHash: speakerEditsHash,
-            ImportedSrtIdentity: srtIdentity);
+            ImportedSrtIdentity: srtIdentity,
+            FaceDetectorModelName: Path.GetFileName(DefaultFaceDetectorModel),
+            FaceDetectorModelSizeBytes: faceSize,
+            LandmarkModelName: Path.GetFileName(DefaultLandmarkModel),
+            LandmarkModelSizeBytes: lbfSize);
     }
 
     private static string? TryGetFileIdentity(string? filePath)

@@ -53,6 +53,12 @@ public sealed record AcousticAnalysis(
     IReadOnlyList<ResponseLatencyMeasurement>? ResponseLatencies = null,
     IReadOnlyList<FillerMarker>? Fillers = null);
 
+public sealed record FaceBox(
+    double X,
+    double Y,
+    double Width,
+    double Height);
+
 public sealed record VisionSample(
     double TimeSec,
     bool FaceFound,
@@ -61,7 +67,12 @@ public sealed record VisionSample(
     double? PitchDeg,
     double? RollDeg,
     double? GazeX,
-    double? GazeY);
+    double? GazeY,
+    FaceBox? FaceBox = null,
+    bool IsBlink = false,
+    string? GazeDirection = null,
+    double? HeadMotionDeg = null,
+    int FaceCount = 0);
 
 public sealed record VisionAnalysis(
     string SchemaVersion,
@@ -69,7 +80,10 @@ public sealed record VisionAnalysis(
     IReadOnlyList<QualityFlag> Quality,
     double FaceCoverage,
     IReadOnlyList<VisionSample> Samples,
-    IReadOnlyList<Cue> Cues);
+    IReadOnlyList<Cue> Cues,
+    double? BaselineBlinksPerMinute = null,
+    double? BaselineHeadMotionDegPerSec = null,
+    IReadOnlyList<string>? QualityNotes = null);
 
 public sealed record Evidence(
     string? SegmentId,
