@@ -114,6 +114,11 @@ public sealed class MarkdownReportExporter : IReportExporter
             sb.Append("- **Vision:** Face coverage ")
                 .Append((vis.FaceCoverage * 100.0).ToString("0.0", Inv)).Append("% at ")
                 .Append(vis.SampleFps.ToString("0.0", Inv)).Append(" fps");
+            if (vis.BlinkSampleFps.HasValue)
+            {
+                sb.Append(" (blink tracking ").Append(vis.BlinkSampleFps.Value.ToString("0.0", Inv)).Append(" fps)");
+            }
+
             if (vis.BaselineBlinksPerMinute.HasValue)
             {
                 sb.Append("; baseline blink rate ").Append(vis.BaselineBlinksPerMinute.Value.ToString("0.0", Inv)).Append(" blinks/min");

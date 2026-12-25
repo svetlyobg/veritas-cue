@@ -27,22 +27,84 @@ public sealed class VisionUnitTests
     }
 
     [Fact]
-    public void BlinkDetector_DetectBlinks_FindsDiscreteBlinksAt5Fps()
+    public void BlinkDetector_DetectBlinks_RequiresAtLeastTwoConsecutiveSamplesAndCounts150MsDipsAt16Fps()
     {
-        var samples = new List<(double TimeSec, double? Ear)>();
-        for (int i = 0; i < 50; i++)
+        // 16 fps stream (dt = 62.5 ms):
+        // - single-sample dip at i = 10 -> must NOT count as a blink (minRun = 2)
+        // - 150 ms dip (~3 samples: i = 32, 33, 34 -> 125-187.5 ms) -> counts as blink #1
+        // - 150 ms dip (~3 samples: i = 80, 81, 82) -> counts as blink #2
+        var samples = new List<(double TimeSec, double? Ear)>(160);
+        for (int i = 0; i < 160; i++)
         {
-            double t = i * 0.2;
-            bool isBlinkFrame = i is 10 or 11 or 30;
-            samples.Add((t, isBlinkFrame ? 0.14 : 0.31));
+            double t = Math.Round(i / 16.0, 3);
+            bool isDip = i is 10 or 32 or 33 or 34 or 80 or 81 or 82;
+            samples.Add((t, isDip ? 0.14 : 0.31));
         }
 
-        IReadOnlyList<BlinkEvent> blinks = BlinkDetector.DetectBlinks(samples, sampleFps: 5.0);
+        IReadOnlyList<BlinkEvent> blinks = BlinkDetector.DetectBlinks(samples, sampleFps: 16.0);
 
         blinks.Should().HaveCount(2);
-        blinks[0].StartSec.Should().BeApproximately(2.0, 0.01);
-        blinks[0].EndSec.Should().BeApproximately(2.2, 0.01);
-        blinks[1].StartSec.Should().BeApproximately(6.0, 0.01);
+        blinks[0].StartSec.Should().BeApproximately(2.0, 0.02);
+        blinks[0].EndSec.Should().BeApproximately(2.125, 0.02);
+        blinks[1].StartSec.Should().BeApproximately(5.0, 0.02);
+        blinks[1].EndSec.Should().BeApproximately(5.125, 0.02);
+    }
+
+    [Fact]
+    public void VisionCueDetector_FourFpsBlinkStream_DisablesBlinkCuesWithQualityNote()
+    {
+        // 60 s at 4 fps = 240 samples, with plenty of synthetic blink events passed in
+        var samples = new List<VisionSample>(240);
+        var blinks = new List<BlinkEvent>();
+
+        for (int i = 0; i < 240; i++)
+        {
+            double t = Math.Round(i * 0.25, 3);
+            double ear = (i % 20 == 0) ? 0.15 : 0.31 + ((i % 3) * 0.01);
+            samples.Add(new VisionSample(
+                TimeSec: t,
+                FaceFound: true,
+                Ear: ear,
+                YawDeg: 0.0,
+                PitchDeg: 0.0,
+                RollDeg: 0.0,
+                GazeX: 0.0,
+                GazeY: 0.0,
+                FaceBox: new FaceBox(200, 100, 140, 160),
+                IsBlink: false,
+                GazeDirection: "center",
+                HeadMotionDeg: 0.3,
+                FaceCount: 1));
+        }
+
+        for (double t = 35.0; t <= 43.0; t += 1.0)
+        {
+            blinks.Add(new BlinkEvent(t, t + 0.25, 0.14));
+        }
+
+        VisionCueDetectionResult result = VisionCueDetector.Detect(
+            samples,
+            blinks,
+            faceCoverage: 1.0,
+            multipleFacesDetected: false,
+            subjectFaceUncertain: false,
+            acousticBaseline: null,
+            settings: DefaultSettings(),
+            blinkSampleFps: 4.0);
+
+        result.Cues.Should().NotContain(c => c.Category == CueCategory.Blink);
+        result.BaselineBlinksPerMinute.Should().BeNull();
+        result.QualityNotes.Should().Contain(VisionCueDetector.LowBlinkFpsNote);
+    }
+
+    [Fact]
+    public void FaceDetector_IsValidFaceBox_RejectsTinyAndExtremeAspectBoxes()
+    {
+        FaceDetector.IsValidFaceBox(new FaceBox(100, 100, 35, 45)).Should().BeFalse();
+        FaceDetector.IsValidFaceBox(new FaceBox(100, 100, 45, 30)).Should().BeFalse();
+        FaceDetector.IsValidFaceBox(new FaceBox(100, 100, 160, 50)).Should().BeFalse();
+        FaceDetector.IsValidFaceBox(new FaceBox(100, 100, 40, 120)).Should().BeFalse();
+        FaceDetector.IsValidFaceBox(new FaceBox(100, 100, 90, 120)).Should().BeTrue();
     }
 
     [Fact]
@@ -255,6 +317,50 @@ public sealed class VisionUnitTests
             timestamps.Should().HaveCountGreaterThanOrEqualTo(5);
             timestamps.Should().HaveCountLessThanOrEqualTo(14);
             timestamps.Should().BeInAscendingOrder();
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void FrameSampler_SixteenFpsSource_ReportsActual4FpsSampleRateAnd16FpsBlinkRate()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vcue-vision-16fps-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string videoPath = Path.Combine(tempDir, "synthetic-16fps.avi");
+
+        try
+        {
+            using (var writer = new VideoWriter(videoPath, FourCC.MJPG, 16.0, new Size(320, 240)))
+            {
+                writer.IsOpened().Should().BeTrue();
+                using var frame = new Mat(240, 320, MatType.CV_8UC3, new Scalar(30, 30, 30));
+                for (int i = 0; i < 48; i++)
+                {
+                    writer.Write(frame);
+                }
+            }
+
+            var sampler = new FrameSampler();
+            int fullCalls = 0;
+            int blinkCalls = 0;
+            FrameSamplingSummary summary = sampler.SampleDualRate(
+                videoPath,
+                targetSampleFps: 5.0,
+                targetBlinkFps: 15.0,
+                onFullFrame: _ => fullCalls++,
+                shouldDecodeBlinkFrame: () => true,
+                onBlinkFrame: _ => blinkCalls++);
+
+            summary.EffectiveSampleFps.Should().BeApproximately(4.0, 0.3);
+            summary.EffectiveBlinkFps.Should().BeApproximately(16.0, 0.5);
+            fullCalls.Should().Be(12);
+            (fullCalls + blinkCalls).Should().Be(48);
         }
         finally
         {

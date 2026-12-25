@@ -71,7 +71,7 @@ public static class BlinkDetector
 
     /// <summary>
     /// Detects discrete blink events from a time-ordered sequence of EAR samples.
-    /// At ~5 fps a normal blink (150–400 ms) spans 1–3 samples; at 10 fps it spans 2–6 samples.
+    /// Requires at least 2 consecutive sub-threshold samples so single-frame glitches are never counted.
     /// </summary>
     public static IReadOnlyList<BlinkEvent> DetectBlinks(
         IReadOnlyList<(double TimeSec, double? Ear)> samples,
@@ -83,9 +83,9 @@ public static class BlinkDetector
             return [];
         }
 
-        int minRun = sampleFps >= 8.0 ? 2 : 1;
+        const int minRun = 2;
         int maxRun = Math.Max(3, (int)Math.Ceiling(0.65 * Math.Max(1.0, sampleFps)));
-        double maxGapSec = Math.Max(0.45, 2.5 / Math.Max(1.0, sampleFps));
+        double maxGapSec = Math.Max(0.25, 2.5 / Math.Max(1.0, sampleFps));
 
         var blinks = new List<BlinkEvent>();
         int runStart = -1;

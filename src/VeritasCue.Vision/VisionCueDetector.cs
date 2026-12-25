@@ -19,6 +19,7 @@ public static class VisionCueDetector
     public const double WindowSec = 10.0;
     public const double HopSec = 2.0;
     public const double MinFaceCoverageForCues = 0.50;
+    public const double MinBlinkSampleFps = 10.0;
     public const double BlinkRateMadFloorPerMin = 3.0;
     public const double HeadMotionMadFloorDegPerSec = 1.5;
     public const double MinGazeShiftDurationSec = 1.0;
@@ -26,8 +27,9 @@ public static class VisionCueDetector
     public const string InsufficientFaceNote = "Face not visible enough for vision cues";
     public const string UncertainSubjectFaceNote = "Multiple faces detected; subject face selection may be uncertain";
     public const string LowFaceResolutionNote = "Face box below 80 px tall; blink cues disabled";
+    public const string LowBlinkFpsNote = "Blink rate unreliable at this frame rate";
     public const string UnreliableEarNote = "EAR distribution not bimodal in baseline; blink cues disabled";
-    public const string GazeLimitationNote = "Gaze direction is approximate (head pose + eye ROI centroid); short blinks may be missed at 5 fps";
+    public const string GazeLimitationNote = "Gaze direction is approximate (head pose + eye ROI centroid)";
 
     public static VisionCueDetectionResult Detect(
         IReadOnlyList<VisionSample> samples,
@@ -36,7 +38,9 @@ public static class VisionCueDetector
         bool multipleFacesDetected,
         bool subjectFaceUncertain,
         BaselineStats? acousticBaseline,
-        AnalysisSettings settings)
+        AnalysisSettings settings,
+        double blinkSampleFps = 15.0,
+        IReadOnlyList<(double TimeSec, double? Ear)>? denseEarSamples = null)
     {
         ArgumentNullException.ThrowIfNull(samples);
         ArgumentNullException.ThrowIfNull(blinks);
@@ -86,27 +90,36 @@ public static class VisionCueDetector
         double baselineStart = acousticBaseline?.WindowStartSec ?? startTime;
         double baselineEnd = acousticBaseline?.WindowEndSec ?? (startTime + Math.Max(15.0, settings.BaselineSec));
 
-        // Check face resolution & EAR reliability for blink cues (SPEC §6.8).
+        // Check blink sample rate, face resolution & EAR reliability for blink cues (SPEC §6.8).
         List<double> faceHeights = samples
             .Where(s => s.FaceFound && s.FaceBox is not null)
             .Select(s => s.FaceBox!.Height)
             .ToList();
         double medianFaceHeight = faceHeights.Count > 0 ? RobustStats.Median(faceHeights) : 0.0;
         bool blinkEnabled = true;
-        if (medianFaceHeight < BlinkDetector.MinFaceHeightForBlinkPx)
+        if (blinkSampleFps < MinBlinkSampleFps)
+        {
+            blinkEnabled = false;
+            notes.Add(LowBlinkFpsNote);
+        }
+        else if (medianFaceHeight < BlinkDetector.MinFaceHeightForBlinkPx)
         {
             blinkEnabled = false;
             notes.Add(LowFaceResolutionNote);
         }
         else
         {
-            List<double> baselineEars = samples
+            IEnumerable<(double TimeSec, double? Ear)> earSource = denseEarSamples is { Count: > 0 }
+                ? denseEarSamples
+                : samples.Select(s => (s.TimeSec, s.Ear));
+
+            List<double> baselineEars = earSource
                 .Where(s => s.TimeSec >= baselineStart && s.TimeSec <= baselineEnd && s.Ear.HasValue)
                 .Select(s => s.Ear!.Value)
                 .ToList();
             if (baselineEars.Count < 10)
             {
-                baselineEars = samples.Where(s => s.Ear.HasValue).Select(s => s.Ear!.Value).ToList();
+                baselineEars = earSource.Where(s => s.Ear.HasValue).Select(s => s.Ear!.Value).ToList();
             }
 
             if (!BlinkDetector.IsBaselineEarReliable(baselineEars))

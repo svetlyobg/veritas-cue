@@ -12,6 +12,9 @@ public sealed class VisionOptions
     [Range(1.0, 30.0)]
     public double SampleFps { get; set; } = 5.0;
 
+    [Range(5.0, 60.0)]
+    public double BlinkSampleFps { get; set; } = 15.0;
+
     [Required]
     public string FaceDetectorModel { get; set; } = DefaultFaceDetectorModel;
 
@@ -26,4 +29,7 @@ public sealed class VisionOptions
 
     [Range(320, 1920)]
     public int MaxDetectionDimension { get; set; } = 640;
+
+    [Range(16.0, 400.0)]
+    public double MinFaceSizePx { get; set; } = 40.0;
 }

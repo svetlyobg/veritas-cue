@@ -23,10 +23,15 @@ public sealed record SubjectFaceSelection(
 /// </summary>
 public sealed class FaceDetector : IDisposable
 {
+    public const double DefaultMinFaceSizePx = 40.0;
+    public const double MinAspectRatio = 0.45;
+    public const double MaxAspectRatio = 2.20;
+
     private readonly string _yunetModelPath;
     private readonly float _scoreThreshold;
     private readonly float _nmsThreshold;
     private readonly int _maxDetectionDimension;
+    private readonly double _minFaceSizePx;
     private FaceDetectorYN? _detector;
     private Size _configuredInputSize;
 
@@ -34,7 +39,8 @@ public sealed class FaceDetector : IDisposable
         string yunetModelPath,
         float scoreThreshold = 0.7f,
         float nmsThreshold = 0.3f,
-        int maxDetectionDimension = 640)
+        int maxDetectionDimension = 640,
+        double minFaceSizePx = DefaultMinFaceSizePx)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(yunetModelPath);
         if (!File.Exists(yunetModelPath))
@@ -46,7 +52,19 @@ public sealed class FaceDetector : IDisposable
         _scoreThreshold = scoreThreshold;
         _nmsThreshold = nmsThreshold;
         _maxDetectionDimension = Math.Clamp(maxDetectionDimension, 320, 1920);
+        _minFaceSizePx = Math.Clamp(minFaceSizePx, 16.0, 400.0);
         _configuredInputSize = default;
+    }
+
+    public static bool IsValidFaceBox(FaceBox box, double minFaceSizePx = DefaultMinFaceSizePx)
+    {
+        if (box.Width < minFaceSizePx || box.Height < minFaceSizePx)
+        {
+            return false;
+        }
+
+        double aspect = box.Width / box.Height;
+        return aspect >= MinAspectRatio && aspect <= MaxAspectRatio;
     }
 
     public IReadOnlyList<DetectedFace> Detect(Mat bgrFrame)
@@ -114,8 +132,14 @@ public sealed class FaceDetector : IDisposable
                 var leftMouth = new Point2f((float)(faces.At<float>(i, 12) * invScale), (float)(faces.At<float>(i, 13) * invScale));
                 float score = faces.At<float>(i, 14);
 
+                var box = new FaceBox(Math.Round(x, 1), Math.Round(y, 1), Math.Round(w, 1), Math.Round(h, 1));
+                if (!IsValidFaceBox(box, _minFaceSizePx))
+                {
+                    continue;
+                }
+
                 results.Add(new DetectedFace(
-                    new FaceBox(Math.Round(x, 1), Math.Round(y, 1), Math.Round(w, 1), Math.Round(h, 1)),
+                    box,
                     score,
                     rightEye,
                     leftEye,

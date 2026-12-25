@@ -67,4 +67,26 @@ public sealed class VisionIntegrationTests
             }
         }
     }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public void FaceDetector_DrawnInitialAvatarCirclesOnLandscape_ProducesZeroFaces()
+    {
+        var locator = new ToolLocator(Options.Create(new ToolOptions()));
+        string? yunet = locator.TryFindModel(VisionOptions.DefaultFaceDetectorModel);
+        yunet.Should().NotBeNull("YuNet model should be installed by setup.ps1");
+
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(180, 140, 90));
+        // Simple synthetic landscape (sky + hills) with initial-avatar circles
+        Cv2.Rectangle(frame, new Rect(0, 420, 1280, 300), new Scalar(60, 110, 50), -1);
+        Cv2.Circle(frame, new Point(320, 360), 90, new Scalar(190, 95, 45), -1);
+        Cv2.PutText(frame, "AB", new Point(265, 385), HersheyFonts.HersheySimplex, 2.5, new Scalar(255, 255, 255), 5);
+        Cv2.Circle(frame, new Point(960, 360), 90, new Scalar(75, 130, 190), -1);
+        Cv2.PutText(frame, "CD", new Point(905, 385), HersheyFonts.HersheySimplex, 2.5, new Scalar(255, 255, 255), 5);
+
+        using var detector = new FaceDetector(yunet!);
+        IReadOnlyList<DetectedFace> faces = detector.Detect(frame);
+
+        faces.Should().BeEmpty();
+    }
 }

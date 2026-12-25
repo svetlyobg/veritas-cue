@@ -83,7 +83,8 @@ public sealed record VisionAnalysis(
     IReadOnlyList<Cue> Cues,
     double? BaselineBlinksPerMinute = null,
     double? BaselineHeadMotionDegPerSec = null,
-    IReadOnlyList<string>? QualityNotes = null);
+    IReadOnlyList<string>? QualityNotes = null,
+    double? BlinkSampleFps = null);
 
 public sealed record Evidence(
     string? SegmentId,
