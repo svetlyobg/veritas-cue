@@ -247,4 +247,86 @@ public sealed class SrtImportAcousticsTests
         res.Cues[0].StartSec.Should().Be(9.0);
         res.Cues[0].EndSec.Should().Be(11.0);
     }
+
+    [Fact]
+    public void ResponseLatencyDetector_MergedSpeakerOrTranscriptOrVadFillsGap_ProducesNoCue()
+    {
+        // Scenario 1: S3 merged into S2 fills the 7.7 s gap between S2 [0..5] and S1 [12.7..16].
+        var baseTranscript = new Transcript(
+            "1.0", LanguageCode.En, new Dictionary<LanguageCode, double> { [LanguageCode.En] = 1.0 }, false, "whisper",
+            [
+                new TranscriptSegment("s0001", 0.0, 5.0, "Did you review the report?", LanguageCode.En, 0.9f, 0.0f, [], "S2"),
+                new TranscriptSegment("s0002", 5.2, 12.4, "Because the numbers in section two still need checking.", LanguageCode.En, 0.9f, 0.0f, [], "S3"),
+                new TranscriptSegment("s0003", 12.7, 16.0, "Yes, I checked them this morning.", LanguageCode.En, 0.9f, 0.0f, [], "S1"),
+            ]);
+        var baseDiarization = new DiarizationResult(
+            "1.0", true, 3, false, "S1",
+            [new SpeakerInfo("S1", null, 3.3, 1, 140), new SpeakerInfo("S2", null, 5.0, 1, 180), new SpeakerInfo("S3", null, 7.2, 1, 180)],
+            [new SpeakerTurn("S2", 0.0, 5.0), new SpeakerTurn("S3", 5.2, 12.4), new SpeakerTurn("S1", 12.7, 16.0)],
+            0.0, [QualityFlag.Ok]);
+
+        var mergeEdit = new SpeakerEdit(SpeakerEditKind.Merge, DateTimeOffset.UtcNow, SourceSpeakerId: "S3", TargetSpeakerId: "S2");
+        VeritasCue.Core.Diarization.SpeakerEditApplyResult edited =
+            VeritasCue.Core.Diarization.SpeakerEditApplier.Apply(baseTranscript, baseDiarization, [mergeEdit], "S1");
+
+        ResponseLatencyDetectionResult mergedRes = ResponseLatencyDetector.DetectWithMeasurements(
+            edited.Diarization.Turns,
+            "S1",
+            edited.AttributedTranscript,
+            frames: [],
+            MakeBaseline(),
+            new Thresholds(),
+            isLowSnr: false);
+
+        mergedRes.Cues.Should().BeEmpty("S2 continued speaking (via merged S3) through the gap");
+
+        // Scenario 2: Raw turns have a 5 s gap [5..10], but an attributed transcript segment covers [5.3..9.5].
+        var segFilledTranscript = baseTranscript with
+        {
+            Segments =
+            [
+                new TranscriptSegment("s0001", 0.0, 5.0, "Did you review the report?", LanguageCode.En, 0.9f, 0.0f, [], "S2"),
+                new TranscriptSegment("s0002", 5.3, 9.5, "I am still reading the rest of the question.", LanguageCode.En, 0.9f, 0.0f, [], "S2"),
+                new TranscriptSegment("s0003", 10.0, 13.0, "Yes I did.", LanguageCode.En, 0.9f, 0.0f, [], "S1"),
+            ],
+        };
+        ResponseLatencyDetectionResult segFilledRes = ResponseLatencyDetector.DetectWithMeasurements(
+            [new SpeakerTurn("S2", 0.0, 5.0), new SpeakerTurn("S1", 10.0, 13.0)],
+            "S1",
+            segFilledTranscript,
+            frames: [],
+            MakeBaseline(),
+            new Thresholds(),
+            isLowSnr: false);
+
+        segFilledRes.Cues.Should().BeEmpty("an attributed transcript segment covers the gap");
+
+        // Scenario 3: Turns & transcript have a 4 s gap [5..9], but VAD speech frames are active during [5.5..8.5].
+        var vadTranscript = baseTranscript with
+        {
+            Segments =
+            [
+                new TranscriptSegment("s0001", 0.0, 5.0, "Did you review the report?", LanguageCode.En, 0.9f, 0.0f, [], "S2"),
+                new TranscriptSegment("s0002", 9.0, 12.0, "Yes I did.", LanguageCode.En, 0.9f, 0.0f, [], "S1"),
+            ],
+        };
+        var vadFrames = new List<AcousticFrameSample>();
+        for (int i = 0; i < 1200; i++)
+        {
+            double t = i * 0.01;
+            bool speech = t < 5.0 || (t >= 5.5 && t <= 8.5) || t >= 9.0;
+            vadFrames.Add(new AcousticFrameSample(t, t + 0.01, speech ? -20.0 : -55.0, speech ? 150.0 : null, speech));
+        }
+
+        ResponseLatencyDetectionResult vadRes = ResponseLatencyDetector.DetectWithMeasurements(
+            [new SpeakerTurn("S2", 0.0, 5.0), new SpeakerTurn("S1", 9.0, 12.0)],
+            "S1",
+            vadTranscript,
+            vadFrames,
+            MakeBaseline(),
+            new Thresholds(),
+            isLowSnr: false);
+
+        vadRes.Cues.Should().BeEmpty("continuous VAD speech fills the gap");
+    }
 }

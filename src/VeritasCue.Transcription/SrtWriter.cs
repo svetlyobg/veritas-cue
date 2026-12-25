@@ -15,12 +15,12 @@ public static class SrtWriter
         for (int i = 0; i < transcript.Segments.Count; i++)
         {
             TranscriptSegment seg = transcript.Segments[i];
-            sb.Append(i + 1).Append('\n');
+            sb.Append(i + 1).Append("\r\n");
             sb.Append(FormatTimestamp(seg.StartSec))
               .Append(" --> ")
               .Append(FormatTimestamp(seg.EndSec))
-              .Append('\n');
-            sb.Append(seg.Text).Append("\n\n");
+              .Append("\r\n");
+            sb.Append(seg.Text).Append("\r\n\r\n");
         }
 
         return sb.ToString();

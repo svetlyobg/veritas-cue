@@ -1,11 +1,17 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using VeritasCue.Core.Diarization;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Serialization;
 
 namespace VeritasCue.Core.Text;
+
+public sealed record SrtParseResult(
+    Transcript Transcript,
+    IReadOnlyDictionary<string, string?> SpeakerLabels,
+    bool HasSpeakerHints);
 
 /// <summary>
 /// Parses standard SubRip (<c>.srt</c>) files into a <see cref="Transcript"/> (SPEC §7 M7.5 item 7).
@@ -48,11 +54,27 @@ public static class SrtReader
         RegexOptions.Compiled);
 
     private static readonly Regex HtmlTagRegex = new(@"<[^>]+>", RegexOptions.Compiled);
+    private static readonly Regex LeadingSpeakerLabelRegex = new(@"^([^:\r\n]{1,32}):\s+(.+)$", RegexOptions.Compiled);
+    private static readonly Regex SpeakerIdRegex = new(@"^S(\d+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly char[] PunctuationChars = ['.', '!', '?', ',', ';', ':', '…'];
 
     public static async Task<Transcript> ReadFileAsync(
         string srtPath,
         LanguageMode languageMode = LanguageMode.AutoCodeSwitch,
+        CancellationToken cancellationToken = default)
+    {
+        SrtParseResult result = await ReadFileWithSpeakersAsync(
+            srtPath,
+            languageMode,
+            knownSpeakerLabels: null,
+            cancellationToken).ConfigureAwait(false);
+        return result.Transcript;
+    }
+
+    public static async Task<SrtParseResult> ReadFileWithSpeakersAsync(
+        string srtPath,
+        LanguageMode languageMode = LanguageMode.AutoCodeSwitch,
+        IReadOnlyDictionary<string, string?>? knownSpeakerLabels = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(srtPath);
@@ -62,12 +84,46 @@ public static class SrtReader
         }
 
         string content = await File.ReadAllTextAsync(srtPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-        return Parse(content, languageMode);
+        return ParseWithSpeakers(content, languageMode, knownSpeakerLabels);
     }
 
     public static Transcript Parse(string srtContent, LanguageMode languageMode = LanguageMode.AutoCodeSwitch)
     {
+        return ParseWithSpeakers(srtContent, languageMode, knownSpeakerLabels: null).Transcript;
+    }
+
+    public static SrtParseResult ParseWithSpeakers(
+        string srtContent,
+        LanguageMode languageMode = LanguageMode.AutoCodeSwitch,
+        IReadOnlyDictionary<string, string?>? knownSpeakerLabels = null)
+    {
         ArgumentNullException.ThrowIfNull(srtContent);
+
+        var speakerLabels = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var knownIdsByUpper = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var labelToId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var allocatedIds = new HashSet<string>(StringComparer.Ordinal);
+
+        if (knownSpeakerLabels is not null)
+        {
+            foreach (KeyValuePair<string, string?> kv in knownSpeakerLabels)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key))
+                {
+                    continue;
+                }
+
+                string id = kv.Key.Trim();
+                string? label = string.IsNullOrWhiteSpace(kv.Value) ? null : kv.Value.Trim();
+                speakerLabels[id] = label;
+                knownIdsByUpper[id] = id;
+                allocatedIds.Add(id);
+                if (label is not null)
+                {
+                    labelToId[label] = id;
+                }
+            }
+        }
 
         string normalized = TextNormalizer.NormalizeNfc(srtContent.TrimStart('\uFEFF'))
             .Replace("\r\n", "\n", StringComparison.Ordinal)
@@ -75,6 +131,7 @@ public static class SrtReader
 
         string[] blocks = Regex.Split(normalized, @"\n\s*\n");
         var segments = new List<TranscriptSegment>();
+        bool hasSpeakerHints = false;
 
         foreach (string rawBlock in blocks)
         {
@@ -114,6 +171,14 @@ public static class SrtReader
                 continue;
             }
 
+            string? speakerId = null;
+            if (TryStripSpeakerPrefix(cleanText, labelToId, knownIdsByUpper, allocatedIds, speakerLabels, out string strippedText, out string resolvedSpeakerId))
+            {
+                cleanText = strippedText;
+                speakerId = resolvedSpeakerId;
+                hasSpeakerHints = true;
+            }
+
             string segmentId = string.Create(CultureInfo.InvariantCulture, $"s{segments.Count + 1:D4}");
             LanguageCode lang = ResolveSegmentLanguage(cleanText, languageMode);
             IReadOnlyList<TranscriptWord> words = BuildProportionalWords(segmentId, cleanText, startSec, endSec);
@@ -126,19 +191,83 @@ public static class SrtReader
                 Language: lang,
                 AvgProbability: 1.0f,
                 NoSpeechProbability: 0.0f,
-                Words: words));
+                Words: words,
+                Speaker: speakerId));
         }
 
         (LanguageCode primary, IReadOnlyDictionary<LanguageCode, double> share, bool codeSwitching) =
             ComputeLanguageStats(segments, languageMode);
 
-        return new Transcript(
+        var transcript = new Transcript(
             SchemaVersion: VeritasJson.SchemaVersion,
             DetectedLanguage: primary,
             LanguageShare: share,
             CodeSwitchingDetected: codeSwitching,
             ModelName: ImportedModelName,
             Segments: segments);
+
+        return new SrtParseResult(transcript, speakerLabels, hasSpeakerHints);
+    }
+
+    private static bool TryStripSpeakerPrefix(
+        string text,
+        Dictionary<string, string> labelToId,
+        Dictionary<string, string> knownIdsByUpper,
+        HashSet<string> allocatedIds,
+        Dictionary<string, string?> speakerLabels,
+        out string strippedText,
+        out string speakerId)
+    {
+        strippedText = text;
+        speakerId = string.Empty;
+
+        Match m = LeadingSpeakerLabelRegex.Match(text);
+        if (!m.Success)
+        {
+            return false;
+        }
+
+        string candidate = m.Groups[1].Value.Trim();
+        string remainder = m.Groups[2].Value.Trim();
+        if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(remainder))
+        {
+            return false;
+        }
+
+        if (labelToId.TryGetValue(candidate, out string? matchedByLabel))
+        {
+            speakerId = matchedByLabel;
+            strippedText = remainder;
+            return true;
+        }
+
+        if (knownIdsByUpper.TryGetValue(candidate, out string? matchedById))
+        {
+            speakerId = matchedById;
+            strippedText = remainder;
+            return true;
+        }
+
+        Match idMatch = SpeakerIdRegex.Match(candidate);
+        if (idMatch.Success)
+        {
+            string canonicalId = "S" + idMatch.Groups[1].Value;
+            allocatedIds.Add(canonicalId);
+            knownIdsByUpper[canonicalId] = canonicalId;
+            speakerLabels.TryAdd(canonicalId, null);
+            speakerId = canonicalId;
+            strippedText = remainder;
+            return true;
+        }
+
+        string newId = SpeakerEditApplier.AllocateNextSpeakerId(allocatedIds);
+        allocatedIds.Add(newId);
+        knownIdsByUpper[newId] = newId;
+        labelToId[candidate] = newId;
+        speakerLabels[newId] = candidate;
+        speakerId = newId;
+        strippedText = remainder;
+        return true;
     }
 
     /// <summary>

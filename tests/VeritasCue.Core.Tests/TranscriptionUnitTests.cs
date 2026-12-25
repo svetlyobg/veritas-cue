@@ -139,7 +139,8 @@ public sealed class TranscriptionUnitTests
             ]);
 
         string srt = SrtWriter.Format(transcript);
-        srt.Should().Contain("1\n00:00:00,500 --> 00:00:04,325\nДобър ден.");
-        srt.Should().Contain("2\n00:01:05,100 --> 00:01:10,000\nБлагодаря.");
+        srt.Should().Contain("1\r\n00:00:00,500 --> 00:00:04,325\r\nДобър ден.\r\n\r\n");
+        srt.Should().Contain("2\r\n00:01:05,100 --> 00:01:10,000\r\nБлагодаря.\r\n\r\n");
+        srt.Replace("\r\n", string.Empty, StringComparison.Ordinal).Should().NotContain("\n", "SRT must use CRLF line endings");
     }
 }

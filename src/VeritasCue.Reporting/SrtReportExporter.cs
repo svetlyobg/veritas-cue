@@ -47,12 +47,12 @@ public sealed class SrtReportExporter : IReportExporter
             }
 
             string prefix = ResolveSpeakerPrefix(seg.Speaker, labels);
-            sb.Append(cueNumber.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append(cueNumber.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
             sb.Append(FormatTimestamp(seg.StartSec))
               .Append(" --> ")
               .Append(FormatTimestamp(Math.Max(seg.StartSec, seg.EndSec)))
-              .Append('\n');
-            sb.Append(prefix).Append(text).Append("\n\n");
+              .Append("\r\n");
+            sb.Append(prefix).Append(text).Append("\r\n\r\n");
             cueNumber++;
         }
 

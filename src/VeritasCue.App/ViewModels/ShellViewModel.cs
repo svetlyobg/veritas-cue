@@ -37,7 +37,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private string? _currentJobId;
     private string? _currentExternalReportPath;
     private string? _currentSubjectOverride;
-    private string? _importedSrtPath;
+    private string? _pendingImportedSrtPath;
     private List<SpeakerEdit> _speakerEdits = [];
 
     public PlayerViewModel Player { get; }
@@ -122,6 +122,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             UpdateCaptionsAtTime(sec);
         };
 
+        Player.PlayRequested += () => Timeline.ResumeFollowPlayhead();
+
         Timeline.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(TimelineViewModel.SelectedCue))
@@ -163,6 +165,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     {
         Timeline.SelectedCue = cue;
         CueDetail.SelectedCue = cue;
+        Timeline.ResumeFollowPlayhead();
         Player.SeekTo(TimeSpan.FromSeconds(cue.StartSec));
     }
 
@@ -177,6 +180,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public void SeekToSeconds(double sec)
     {
+        Timeline.ResumeFollowPlayhead();
         Player.SeekTo(TimeSpan.FromSeconds(Math.Max(0.0, sec)));
     }
 
@@ -267,8 +271,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         _currentExternalReportPath = null;
         _currentSubjectOverride = null;
-        _importedSrtPath = null;
-        await RunPipelineCoreAsync(InputPath.Trim(), subjectOverride: null).ConfigureAwait(true);
+        string? oneShotSrtPath = _pendingImportedSrtPath;
+        _pendingImportedSrtPath = null;
+        await RunPipelineCoreAsync(InputPath.Trim(), subjectOverride: null, importedSrtPath: oneShotSrtPath).ConfigureAwait(true);
     }
 
     [RelayCommand]
@@ -342,15 +347,17 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _importedSrtPath = srtPath;
         if (string.IsNullOrWhiteSpace(InputPath))
         {
+            _pendingImportedSrtPath = srtPath;
             StatusText = $"Selected subtitles: {Path.GetFileName(srtPath)}. Now select a media file and click Analyze.";
             return;
         }
 
+        _pendingImportedSrtPath = null;
         _currentExternalReportPath = null;
-        await RunPipelineCoreAsync(InputPath.Trim(), _currentSubjectOverride).ConfigureAwait(true);
+        string? preservedSubject = _currentSubjectOverride ?? _currentReport?.Diarization?.SubjectSpeaker;
+        await RunPipelineCoreAsync(InputPath.Trim(), preservedSubject, importedSrtPath: srtPath).ConfigureAwait(true);
     }
 
     [RelayCommand]
@@ -798,7 +805,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task RunPipelineCoreAsync(string input, string? subjectOverride)
+    private async Task RunPipelineCoreAsync(string input, string? subjectOverride, string? importedSrtPath = null)
     {
         ErrorMessage = null;
         ErrorDetails = null;
@@ -823,7 +830,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             EnableLlm = enableLlmForJob,
             Llm = enableLlmForJob ? _liveLlmOptions.ToSnapshot() : null,
-            ImportedSrtPath = _importedSrtPath,
+            ImportedSrtPath = importedSrtPath,
         };
 
         _jobCts?.Dispose();

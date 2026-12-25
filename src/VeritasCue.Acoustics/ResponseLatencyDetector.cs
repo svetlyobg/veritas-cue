@@ -48,10 +48,7 @@ public static class ResponseLatencyDetector
             return new ResponseLatencyDetectionResult([], []);
         }
 
-        List<SpeakerTurn> ordered = turns
-            .OrderBy(t => t.StartSec)
-            .ThenBy(t => t.EndSec)
-            .ToList();
+        List<SpeakerTurn> ordered = CoalesceSameSpeakerTurns(turns);
 
         bool isSrtImport = SrtReader.IsSrtImport(transcript);
         var pairs = new List<(SpeakerTurn Prompt, SpeakerTurn Answer, double GapSec, double GapStartSec, double GapEndSec)>();
@@ -91,6 +88,11 @@ public static class ResponseLatencyDetector
                     continue;
                 }
 
+                if (HasSpeechInGap(promptSeg.EndSec, answerSeg.StartSec, ordered, transcript, frames))
+                {
+                    continue;
+                }
+
                 pairs.Add((prev, curr, srtGap, promptSeg.EndSec, answerSeg.StartSec));
                 continue;
             }
@@ -98,6 +100,11 @@ public static class ResponseLatencyDetector
             double gap = curr.StartSec - prev.EndSec;
             // Negative gaps (interruptions/overlap) and very long unrelated silences are not cues.
             if (gap < 0.0 || gap > MaxLatencySec)
+            {
+                continue;
+            }
+
+            if (HasSpeechInGap(prev.EndSec, curr.StartSec, ordered, transcript, frames))
             {
                 continue;
             }
@@ -330,6 +337,133 @@ public static class ResponseLatencyDetector
         }
 
         return boundaryMatchingSpeaker ?? boundaryAny;
+    }
+
+    private static List<SpeakerTurn> CoalesceSameSpeakerTurns(IReadOnlyList<SpeakerTurn> turns)
+    {
+        List<SpeakerTurn> sorted = turns
+            .Where(t => t.EndSec > t.StartSec)
+            .OrderBy(t => t.StartSec)
+            .ThenBy(t => t.EndSec)
+            .ToList();
+
+        if (sorted.Count <= 1)
+        {
+            return sorted;
+        }
+
+        // Merge overlapping or contiguous turns belonging to the same speaker (e.g. after Merge/Assign edits).
+        var merged = new List<SpeakerTurn>(sorted.Count);
+        foreach (SpeakerTurn turn in sorted)
+        {
+            int existingIdx = -1;
+            for (int i = merged.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(merged[i].Speaker, turn.Speaker, StringComparison.Ordinal) &&
+                    turn.StartSec <= merged[i].EndSec + 0.05)
+                {
+                    existingIdx = i;
+                    break;
+                }
+            }
+
+            if (existingIdx >= 0)
+            {
+                SpeakerTurn prev = merged[existingIdx];
+                merged[existingIdx] = prev with { EndSec = Math.Max(prev.EndSec, turn.EndSec) };
+            }
+            else
+            {
+                merged.Add(turn);
+            }
+        }
+
+        merged.Sort((a, b) =>
+        {
+            int cmp = a.StartSec.CompareTo(b.StartSec);
+            return cmp != 0 ? cmp : a.EndSec.CompareTo(b.EndSec);
+        });
+        return merged;
+    }
+
+    private static bool HasSpeechInGap(
+        double gapStartSec,
+        double gapEndSec,
+        IReadOnlyList<SpeakerTurn> turns,
+        Transcript transcript,
+        IReadOnlyList<AcousticFrameSample> frames)
+    {
+        if (gapEndSec <= gapStartSec)
+        {
+            return false;
+        }
+
+        // 1. Any speaker turn overlapping the interior of the gap means someone is still speaking.
+        double turnLo = gapStartSec + 0.05;
+        double turnHi = gapEndSec - 0.05;
+        if (turnHi > turnLo)
+        {
+            foreach (SpeakerTurn t in turns)
+            {
+                if (Math.Min(t.EndSec, turnHi) - Math.Max(t.StartSec, turnLo) > 0.0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        // 2. Any transcript segment (from any speaker) covering more than 0.15 s inside the gap.
+        double segLo = gapStartSec + 0.10;
+        double segHi = gapEndSec - 0.10;
+        if (segHi > segLo)
+        {
+            foreach (TranscriptSegment seg in transcript.Segments)
+            {
+                if (string.IsNullOrWhiteSpace(seg.Text))
+                {
+                    continue;
+                }
+
+                double ov = Math.Min(seg.EndSec, segHi) - Math.Max(seg.StartSec, segLo);
+                if (ov > 0.15)
+                {
+                    return true;
+                }
+            }
+        }
+
+        // 3. VAD speech frames inside the gap interior (when acoustic frames are available).
+        if (frames.Count > 0 && segHi > segLo)
+        {
+            int speechFrames = 0;
+            foreach (AcousticFrameSample f in frames)
+            {
+                double mid = 0.5 * (f.StartSec + f.EndSec);
+                if (mid < segLo)
+                {
+                    continue;
+                }
+
+                if (mid > segHi)
+                {
+                    break;
+                }
+
+                if (f.IsSpeech)
+                {
+                    speechFrames++;
+                }
+            }
+
+            double speechSec = speechFrames * FrameFeatureExtractor.HopSec;
+            double interiorSec = segHi - segLo;
+            if (speechSec >= 0.25 || (interiorSec > 0.2 && (speechSec / interiorSec) >= 0.25))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsBetterBoundary(TranscriptSegment candidate, TranscriptSegment? current, bool pickLast)

@@ -22,7 +22,9 @@ public sealed record TranscriptionPipelineResult(
     MediaProbe Probe,
     ExtractedAudio Audio,
     Transcript Transcript,
-    string TranscriptJsonPath);
+    string TranscriptJsonPath,
+    IReadOnlyDictionary<string, string?>? SrtSpeakerLabels = null,
+    bool HasSrtSpeakerHints = false);
 
 public sealed record DiarizationPipelineResult(
     string JobId,
@@ -72,6 +74,7 @@ public sealed class AnalysisPipeline
     public const string RawWavArtifact = "audio.wav";
     public const string DenoisedWavArtifact = "audio-denoised.wav";
     public const string TranscriptArtifact = "transcript.json";
+    public const string ImportedSrtTranscriptArtifact = "transcript.srt-import.json";
     public const string SpeakersArtifact = "speakers.json";
     public const string SpeakerEditsArtifact = "speaker-edits.json";
     public const string AttributedTranscriptArtifact = "transcript.attributed.json";
@@ -536,6 +539,28 @@ public sealed class AnalysisPipeline
 
         if (!settings.EnableDiarization || _speakerDiarizer is null)
         {
+            if (!string.IsNullOrWhiteSpace(settings.ImportedSrtPath) && trn.HasSrtSpeakerHints)
+            {
+                (DiarizationResult srtDia, Transcript srtAttr) = await BuildSrtHintDiarizationAsync(
+                    trn.JobId,
+                    trn.Transcript,
+                    trn.SrtSpeakerLabels,
+                    settings.SubjectSpeaker,
+                    cancellationToken).ConfigureAwait(false);
+
+                progress?.Report(new PipelineProgress(PipelineStage.Diarize, 4, stageCount, 1.0, "Applied speaker labels from SRT."));
+                return new DiarizationPipelineResult(
+                    trn.JobId,
+                    trn.JobDirectory,
+                    trn.Source,
+                    trn.Probe,
+                    trn.Audio,
+                    srtAttr,
+                    trn.TranscriptJsonPath,
+                    srtDia,
+                    SpeakersJsonPath: null);
+            }
+
             await MarkStageAsync(
                 trn.JobId,
                 input,
@@ -558,6 +583,96 @@ public sealed class AnalysisPipeline
                 trn.Transcript,
                 trn.TranscriptJsonPath,
                 Diarization: null,
+                SpeakersJsonPath: null);
+        }
+
+        // For SRT imports: never overwrite cached Whisper speakers.json / transcript.attributed.json / Diarize stage record.
+        if (!string.IsNullOrWhiteSpace(settings.ImportedSrtPath))
+        {
+            if (trn.HasSrtSpeakerHints)
+            {
+                (DiarizationResult srtDia, Transcript srtAttr) = await BuildSrtHintDiarizationAsync(
+                    trn.JobId,
+                    trn.Transcript,
+                    trn.SrtSpeakerLabels,
+                    settings.SubjectSpeaker,
+                    cancellationToken).ConfigureAwait(false);
+
+                await _jobStore.WriteArtifactAsync(
+                    trn.JobId,
+                    ImportedSrtTranscriptArtifact,
+                    srtAttr,
+                    VeritasJson.Context.Transcript,
+                    cancellationToken).ConfigureAwait(false);
+
+                progress?.Report(new PipelineProgress(PipelineStage.Diarize, 4, stageCount, 1.0, "Applied speaker labels from SRT."));
+                return new DiarizationPipelineResult(
+                    trn.JobId,
+                    trn.JobDirectory,
+                    trn.Source,
+                    trn.Probe,
+                    trn.Audio,
+                    srtAttr,
+                    Path.Combine(trn.JobDirectory, ImportedSrtTranscriptArtifact),
+                    srtDia,
+                    SpeakersJsonPath: null);
+            }
+
+            // Plain SRT without speaker prefixes: reuse cached speakers.json if available, else run diarizer without clobbering Whisper's attributed transcript.
+            DiarizationResult? existingDia = await _jobStore.ReadArtifactAsync(
+                trn.JobId,
+                SpeakersArtifact,
+                VeritasJson.Context.DiarizationResult,
+                cancellationToken).ConfigureAwait(false);
+
+            Transcript plainAttributed;
+            if (existingDia is null)
+            {
+                var stageProgress = CreateStageProgress(progress, PipelineStage.Diarize, 4, stageCount, "Diarizing speakers...");
+                DiarizationOutcome outcome = await _speakerDiarizer.DiarizeAsync(
+                    trn.Audio.RawWavPath,
+                    trn.Transcript,
+                    settings,
+                    stageProgress,
+                    cancellationToken).ConfigureAwait(false);
+                existingDia = outcome.Diarization;
+                plainAttributed = outcome.AttributedTranscript;
+            }
+            else
+            {
+                progress?.Report(new PipelineProgress(PipelineStage.Diarize, 4, stageCount, 1.0, "Attributed SRT using cached diarization."));
+                SpeakerEditLog? editLog = await _jobStore.ReadArtifactAsync(
+                    trn.JobId,
+                    SpeakerEditsArtifact,
+                    VeritasJson.Context.SpeakerEditLog,
+                    cancellationToken).ConfigureAwait(false);
+                string? preservedSubject = await ResolvePreservedSubjectAsync(trn.JobId, settings.SubjectSpeaker, cancellationToken)
+                    .ConfigureAwait(false);
+                SpeakerEditApplyResult applied = SpeakerEditApplier.Apply(
+                    trn.Transcript,
+                    existingDia,
+                    editLog?.Edits,
+                    preservedSubject);
+                existingDia = applied.Diarization;
+                plainAttributed = applied.AttributedTranscript;
+            }
+
+            await _jobStore.WriteArtifactAsync(
+                trn.JobId,
+                ImportedSrtTranscriptArtifact,
+                plainAttributed,
+                VeritasJson.Context.Transcript,
+                cancellationToken).ConfigureAwait(false);
+
+            return new DiarizationPipelineResult(
+                trn.JobId,
+                trn.JobDirectory,
+                trn.Source,
+                trn.Probe,
+                trn.Audio,
+                plainAttributed,
+                Path.Combine(trn.JobDirectory, ImportedSrtTranscriptArtifact),
+                existingDia,
                 SpeakersJsonPath: null);
         }
 
@@ -726,6 +841,38 @@ public sealed class AnalysisPipeline
 
         try
         {
+            // SRT import writes to a separate artifact and never overwrites cached Whisper transcript.json or job.json Transcribe stage.
+            if (useSrtImport)
+            {
+                progress?.Report(new PipelineProgress(PipelineStage.Transcribe, 3, stageCount, 0.2, "Importing SRT subtitles..."));
+                Dictionary<string, string?> knownLabels = await LoadKnownSpeakerLabelsAsync(media.JobId, cancellationToken)
+                    .ConfigureAwait(false);
+                SrtParseResult srtParsed = await SrtReader.ReadFileWithSpeakersAsync(
+                    settings.ImportedSrtPath!,
+                    settings.LanguageMode,
+                    knownLabels,
+                    cancellationToken).ConfigureAwait(false);
+
+                await _jobStore.WriteArtifactAsync(
+                    media.JobId,
+                    ImportedSrtTranscriptArtifact,
+                    srtParsed.Transcript,
+                    VeritasJson.Context.Transcript,
+                    cancellationToken).ConfigureAwait(false);
+
+                progress?.Report(new PipelineProgress(PipelineStage.Transcribe, 3, stageCount, 1.0, "Imported SRT subtitles."));
+                return new TranscriptionPipelineResult(
+                    media.JobId,
+                    media.JobDirectory,
+                    media.Source,
+                    media.Probe,
+                    media.Audio,
+                    srtParsed.Transcript,
+                    Path.Combine(media.JobDirectory, ImportedSrtTranscriptArtifact),
+                    srtParsed.SpeakerLabels,
+                    srtParsed.HasSpeakerHints);
+            }
+
             Transcript? transcript = null;
             if (CanResume(stages, PipelineStage.Transcribe, transcribeHash, media.JobDirectory, TranscriptArtifact))
             {
@@ -750,23 +897,13 @@ public sealed class AnalysisPipeline
                     null,
                     cancellationToken).ConfigureAwait(false);
 
-                if (useSrtImport)
-                {
-                    progress?.Report(new PipelineProgress(PipelineStage.Transcribe, 3, stageCount, 0.2, "Importing SRT subtitles..."));
-                    transcript = await SrtReader.ReadFileAsync(settings.ImportedSrtPath!, settings.LanguageMode, cancellationToken)
-                        .ConfigureAwait(false);
-                    progress?.Report(new PipelineProgress(PipelineStage.Transcribe, 3, stageCount, 1.0, "Imported SRT subtitles."));
-                }
-                else
-                {
-                    string wavForAsr = settings.Denoise && !string.IsNullOrWhiteSpace(media.Audio.DenoisedWavPath)
-                        ? media.Audio.DenoisedWavPath
-                        : media.Audio.RawWavPath;
+                string wavForAsr = settings.Denoise && !string.IsNullOrWhiteSpace(media.Audio.DenoisedWavPath)
+                    ? media.Audio.DenoisedWavPath
+                    : media.Audio.RawWavPath;
 
-                    var stageProgress = CreateStageProgress(progress, PipelineStage.Transcribe, 3, stageCount, "Transcribing speech...");
-                    transcript = await _transcriber!.TranscribeAsync(wavForAsr, settings, stageProgress, cancellationToken)
-                        .ConfigureAwait(false);
-                }
+                var stageProgress = CreateStageProgress(progress, PipelineStage.Transcribe, 3, stageCount, "Transcribing speech...");
+                transcript = await _transcriber!.TranscribeAsync(wavForAsr, settings, stageProgress, cancellationToken)
+                    .ConfigureAwait(false);
 
                 await _jobStore.WriteArtifactAsync(
                     media.JobId,
@@ -992,6 +1129,212 @@ public sealed class AnalysisPipeline
     {
         ArgumentNullException.ThrowIfNull(report);
         return _jobStore.WriteArtifactAsync(jobId, ReportArtifact, report, VeritasJson.Context.AnalysisReport, cancellationToken);
+    }
+
+    private async Task<Dictionary<string, string?>> LoadKnownSpeakerLabelsAsync(
+        string jobId,
+        CancellationToken cancellationToken)
+    {
+        var labels = new Dictionary<string, string?>(StringComparer.Ordinal);
+        DiarizationResult? baseDia = await _jobStore.ReadArtifactAsync(
+            jobId,
+            SpeakersArtifact,
+            VeritasJson.Context.DiarizationResult,
+            cancellationToken).ConfigureAwait(false);
+        if (baseDia is not null)
+        {
+            foreach (SpeakerInfo s in baseDia.Speakers)
+            {
+                labels[s.Id] = s.Label;
+            }
+        }
+
+        SpeakerEditLog? editLog = await _jobStore.ReadArtifactAsync(
+            jobId,
+            SpeakerEditsArtifact,
+            VeritasJson.Context.SpeakerEditLog,
+            cancellationToken).ConfigureAwait(false);
+        if (editLog is { Edits.Count: > 0 })
+        {
+            foreach (SpeakerEdit edit in editLog.Edits)
+            {
+                if (edit.Kind == SpeakerEditKind.Label && !string.IsNullOrWhiteSpace(edit.SpeakerId))
+                {
+                    labels[edit.SpeakerId] = string.IsNullOrWhiteSpace(edit.Label) ? null : edit.Label.Trim();
+                }
+                else if (edit.Kind is SpeakerEditKind.Merge or SpeakerEditKind.Dissolve &&
+                         !string.IsNullOrWhiteSpace(edit.SourceSpeakerId))
+                {
+                    labels.Remove(edit.SourceSpeakerId);
+                }
+            }
+        }
+
+        return labels;
+    }
+
+    private async Task<string?> ResolvePreservedSubjectAsync(
+        string jobId,
+        string? explicitSubjectOverride,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitSubjectOverride))
+        {
+            return explicitSubjectOverride.Trim();
+        }
+
+        AnalysisReport? existingReport = await _jobStore.ReadArtifactAsync(
+            jobId,
+            ReportArtifact,
+            VeritasJson.Context.AnalysisReport,
+            cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(existingReport?.Diarization?.SubjectSpeaker))
+        {
+            return existingReport.Diarization.SubjectSpeaker;
+        }
+
+        DiarizationResult? baseDia = await _jobStore.ReadArtifactAsync(
+            jobId,
+            SpeakersArtifact,
+            VeritasJson.Context.DiarizationResult,
+            cancellationToken).ConfigureAwait(false);
+        return !string.IsNullOrWhiteSpace(baseDia?.SubjectSpeaker) ? baseDia.SubjectSpeaker : null;
+    }
+
+    private async Task<(DiarizationResult Diarization, Transcript AttributedTranscript)> BuildSrtHintDiarizationAsync(
+        string jobId,
+        Transcript srtTranscript,
+        IReadOnlyDictionary<string, string?>? srtSpeakerLabels,
+        string? explicitSubjectOverride,
+        CancellationToken cancellationToken)
+    {
+        DiarizationResult? existingDia = await _jobStore.ReadArtifactAsync(
+            jobId,
+            SpeakersArtifact,
+            VeritasJson.Context.DiarizationResult,
+            cancellationToken).ConfigureAwait(false);
+
+        var f0BySpeaker = new Dictionary<string, double?>(StringComparer.Ordinal);
+        var labels = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (existingDia is not null)
+        {
+            foreach (SpeakerInfo s in existingDia.Speakers)
+            {
+                f0BySpeaker[s.Id] = s.F0MedianHz;
+                labels[s.Id] = s.Label;
+            }
+        }
+
+        if (srtSpeakerLabels is not null)
+        {
+            foreach (KeyValuePair<string, string?> kv in srtSpeakerLabels)
+            {
+                labels[kv.Key] = kv.Value;
+            }
+        }
+
+        // Build turns from SRT segments, coalescing touching/overlapping segments of the same speaker.
+        var turns = new List<SpeakerTurn>();
+        foreach (TranscriptSegment seg in srtTranscript.Segments.OrderBy(s => s.StartSec).ThenBy(s => s.EndSec))
+        {
+            if (string.IsNullOrWhiteSpace(seg.Speaker) || seg.EndSec <= seg.StartSec)
+            {
+                continue;
+            }
+
+            if (turns.Count > 0 &&
+                string.Equals(turns[^1].Speaker, seg.Speaker, StringComparison.Ordinal) &&
+                seg.StartSec <= turns[^1].EndSec + 0.05)
+            {
+                turns[^1] = turns[^1] with { EndSec = Math.Max(turns[^1].EndSec, seg.EndSec) };
+            }
+            else
+            {
+                turns.Add(new SpeakerTurn(seg.Speaker, seg.StartSec, seg.EndSec));
+            }
+        }
+
+        IReadOnlyList<TimeRange> overlaps = InterruptionCounter.ComputeOverlapIntervals(turns);
+        double overlapSec = Math.Round(InterruptionCounter.ComputeTotalOverlapSec(turns), 3);
+
+        List<TranscriptSegment> updatedSegments = srtTranscript.Segments
+            .Select(seg =>
+            {
+                bool ov = overlaps.Any(r => Math.Min(seg.EndSec, r.EndSec) - Math.Max(seg.StartSec, r.StartSec) > 0.05);
+                return seg.Overlap == ov ? seg : seg with { Overlap = ov };
+            })
+            .ToList();
+
+        var speakerIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (SpeakerTurn t in turns)
+        {
+            speakerIds.Add(t.Speaker);
+        }
+
+        foreach (TranscriptSegment s in updatedSegments)
+        {
+            if (!string.IsNullOrWhiteSpace(s.Speaker))
+            {
+                speakerIds.Add(s.Speaker);
+            }
+        }
+
+        List<SpeakerInfo> speakers = speakerIds
+            .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+            .Select(id =>
+            {
+                double totalSec = 0.0;
+                int turnCount = 0;
+                foreach (SpeakerTurn t in turns)
+                {
+                    if (string.Equals(t.Speaker, id, StringComparison.Ordinal))
+                    {
+                        totalSec += Math.Max(0.0, t.EndSec - t.StartSec);
+                        turnCount++;
+                    }
+                }
+
+                labels.TryGetValue(id, out string? label);
+                f0BySpeaker.TryGetValue(id, out double? f0);
+                return new SpeakerInfo(id, label, Math.Round(totalSec, 3), turnCount, f0);
+            })
+            .ToList();
+
+        string? preservedSubject = await ResolvePreservedSubjectAsync(jobId, explicitSubjectOverride, cancellationToken)
+            .ConfigureAwait(false);
+
+        string finalSubject = string.Empty;
+        if (!string.IsNullOrWhiteSpace(preservedSubject) &&
+            speakers.Any(s => string.Equals(s.Id, preservedSubject, StringComparison.OrdinalIgnoreCase)))
+        {
+            finalSubject = speakers.First(s => string.Equals(s.Id, preservedSubject, StringComparison.OrdinalIgnoreCase)).Id;
+        }
+        else if (speakers.Count > 0)
+        {
+            finalSubject = speakers
+                .OrderByDescending(s => s.TotalSpeechSec)
+                .ThenBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
+                .First().Id;
+        }
+
+        List<QualityFlag> quality = speakers.Count == 0
+            ? [QualityFlag.NoSpeech]
+            : overlapSec >= 2.0
+                ? [QualityFlag.OverlappingSpeech]
+                : [QualityFlag.Ok];
+
+        var diarization = new DiarizationResult(
+            SchemaVersion: VeritasJson.SchemaVersion,
+            Enabled: true,
+            NumSpeakers: speakers.Count,
+            NumSpeakersWasGiven: false,
+            SubjectSpeaker: finalSubject,
+            Speakers: speakers,
+            Turns: turns,
+            OverlapSec: overlapSec,
+            Quality: quality);
+
+        return (diarization, srtTranscript with { Segments = updatedSegments });
     }
 
     private async Task<string> ComputeSpeakerEditsHashAsync(string jobId, CancellationToken cancellationToken)

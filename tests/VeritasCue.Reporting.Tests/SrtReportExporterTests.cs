@@ -41,16 +41,17 @@ public sealed class SrtReportExporterTests
     }
 
     [Fact]
-    public void BuildSrt_PrefixesSpeakerLabelsAndRespectsSpeakerFilter()
+    public void BuildSrt_PrefixesSpeakerLabelsUsesCrlfAndRespectsSpeakerFilter()
     {
         AnalysisReport report = BuildSampleReport();
 
         string full = SrtReportExporter.BuildSrt(report);
-        full.Should().Contain("1\n00:00:00,500 --> 00:00:02,250\nИван: Добър ден.\n");
-        full.Should().Contain("2\n00:00:03,000 --> 00:00:05,500\nS2: Здравейте, готов съм.\n");
+        full.Should().Contain("1\r\n00:00:00,500 --> 00:00:02,250\r\nИван: Добър ден.\r\n\r\n");
+        full.Should().Contain("2\r\n00:00:03,000 --> 00:00:05,500\r\nS2: Здравейте, готов съм.\r\n\r\n");
+        full.Replace("\r\n", string.Empty, StringComparison.Ordinal).Should().NotContain("\n", "SRT must use CRLF line endings");
 
         string filtered = SrtReportExporter.BuildSrt(report, new HashSet<string>(StringComparer.Ordinal) { "S1" });
-        filtered.Should().Contain("1\n00:00:00,500 --> 00:00:02,250\nИван: Добър ден.\n");
+        filtered.Should().Contain("1\r\n00:00:00,500 --> 00:00:02,250\r\nИван: Добър ден.\r\n\r\n");
         filtered.Should().NotContain("Здравейте");
     }
 }
