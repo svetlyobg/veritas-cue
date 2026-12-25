@@ -30,8 +30,9 @@ public sealed class TimelineControl : FrameworkElement
     private const double MinVisibleWindowSec = 5.0;
     private const int MaxCachedTiles = 8;
 
-    private static readonly DrawingBrush OverlapHatchBrush = CreateOverlapHatchBrush();
     private static readonly Dictionary<string, SolidColorBrush> BrushCache = new(StringComparer.Ordinal);
+    // Must be initialized after BrushCache: CreateOverlapHatchBrush uses GetBrush.
+    private static readonly DrawingBrush OverlapHatchBrush = CreateOverlapHatchBrush();
     private static readonly Typeface UiTypeface = new("Segoe UI");
     private static readonly Typeface BoldTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
