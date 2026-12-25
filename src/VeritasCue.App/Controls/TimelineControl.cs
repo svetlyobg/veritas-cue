@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using VeritasCue.Acoustics;
@@ -29,6 +30,7 @@ public sealed class TimelineControl : FrameworkElement
     private const double LaneGap = 3.0;
     private const double MinVisibleWindowSec = 5.0;
     private const int MaxCachedTiles = 8;
+    private const int WmMouseHWheel = 0x020E;
 
     private static readonly Dictionary<string, SolidColorBrush> BrushCache = new(StringComparer.Ordinal);
     // Must be initialized after BrushCache: CreateOverlapHatchBrush uses GetBrush.
@@ -46,6 +48,7 @@ public sealed class TimelineControl : FrameworkElement
 
     private IReadOnlyList<TimeRange> _cachedOverlaps = [];
     private IReadOnlyList<SpeakerTurn>? _cachedOverlapSource;
+    private HwndSource? _hwndSource;
 
     public static readonly DependencyProperty DurationSecProperty = DependencyProperty.Register(
         nameof(DurationSec), typeof(double), typeof(TimelineControl),
@@ -114,6 +117,8 @@ public sealed class TimelineControl : FrameworkElement
     public event Action<double>? SeekRequested;
     public event Action<Cue>? CueSelected;
     public event Action<SpeakerTurn, Point>? SpeakerTurnRightClicked;
+    public event Action<int, bool>? PanRequested;
+    public event Action<double, double>? ZoomAtAnchorRequested;
 
     public TimelineControl()
     {
@@ -121,6 +126,50 @@ public sealed class TimelineControl : FrameworkElement
         ToolTipService.SetInitialShowDelay(this, 100);
         ToolTip = _hoverTip;
         _hoverTip.Visibility = Visibility.Collapsed;
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        DetachHwndHook();
+        if (PresentationSource.FromVisual(this) is HwndSource source)
+        {
+            _hwndSource = source;
+            _hwndSource.AddHook(WndProc);
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        DetachHwndHook();
+    }
+
+    private void DetachHwndHook()
+    {
+        if (_hwndSource is not null)
+        {
+            _hwndSource.RemoveHook(WndProc);
+            _hwndSource = null;
+        }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != WmMouseHWheel || handled || !IsVisible || !IsMouseOver || DurationSec <= 0)
+        {
+            return IntPtr.Zero;
+        }
+
+        int wheelDelta = unchecked((short)((wParam.ToInt64() >> 16) & 0xFFFF));
+        if (wheelDelta == 0)
+        {
+            return IntPtr.Zero;
+        }
+
+        HandlePanWheel(wheelDelta, invertDirection: false);
+        handled = true;
+        return IntPtr.Zero;
     }
 
     public double DurationSec { get => (double)GetValue(DurationSecProperty); set => SetValue(DurationSecProperty, value); }
@@ -693,29 +742,72 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
-        double maxZ = MaxZoom;
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+        bool isShiftDown = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ||
+                           Keyboard.IsKeyDown(Key.LeftShift) ||
+                           Keyboard.IsKeyDown(Key.RightShift);
+        if (isShiftDown)
         {
-            double visible = DurationSec / Math.Clamp(Zoom, 1.0, maxZ);
-            double shift = (e.Delta > 0 ? -0.15 : 0.15) * visible;
-            ViewStartSec = Math.Clamp(ViewStartSec + shift, 0.0, Math.Max(0.0, DurationSec - visible));
+            HandlePanWheel(e.Delta, invertDirection: true);
             e.Handled = true;
             return;
         }
 
-        double oldZoom = Math.Clamp(Zoom, 1.0, maxZ);
         double factor = e.Delta > 0 ? 1.3 : (1.0 / 1.3);
-        double newZoom = Math.Clamp(oldZoom * factor, 1.0, maxZ);
-
         Point pos = e.GetPosition(this);
-        double anchorTime = XToTime(pos.X);
         double trackWidth = Math.Max(1.0, ActualWidth - LabelColumnWidth - 8.0);
         double frac = Math.Clamp((pos.X - LabelColumnWidth) / trackWidth, 0.0, 1.0);
+        HandleZoomWheel(factor, frac);
+        e.Handled = true;
+    }
+
+    private void HandlePanWheel(int wheelDelta, bool invertDirection)
+    {
+        if (DurationSec <= 0 || wheelDelta == 0)
+        {
+            return;
+        }
+
+        if (PanRequested is not null)
+        {
+            PanRequested.Invoke(wheelDelta, invertDirection);
+            return;
+        }
+
+        double maxZ = MaxZoom;
+        double clampedZoom = Math.Clamp(Zoom, 1.0, maxZ);
+        if (clampedZoom <= 1.01)
+        {
+            return;
+        }
+
+        double visible = DurationSec / clampedZoom;
+        double notches = wheelDelta / 120.0;
+        double signedNotches = invertDirection ? -notches : notches;
+        ViewStartSec = Math.Clamp(ViewStartSec + (signedNotches * 0.15 * visible), 0.0, Math.Max(0.0, DurationSec - visible));
+    }
+
+    private void HandleZoomWheel(double factor, double anchorFraction)
+    {
+        if (DurationSec <= 0)
+        {
+            return;
+        }
+
+        if (ZoomAtAnchorRequested is not null)
+        {
+            ZoomAtAnchorRequested.Invoke(factor, anchorFraction);
+            return;
+        }
+
+        double maxZ = MaxZoom;
+        double oldZoom = Math.Clamp(Zoom, 1.0, maxZ);
+        double newZoom = Math.Clamp(oldZoom * factor, 1.0, maxZ);
+        double oldVisible = DurationSec / oldZoom;
+        double anchorTime = Math.Clamp(ViewStartSec + (anchorFraction * oldVisible), 0.0, DurationSec);
         double newVisible = DurationSec / newZoom;
 
         Zoom = newZoom;
-        ViewStartSec = Math.Clamp(anchorTime - (frac * newVisible), 0.0, Math.Max(0.0, DurationSec - newVisible));
-        e.Handled = true;
+        ViewStartSec = Math.Clamp(anchorTime - (anchorFraction * newVisible), 0.0, Math.Max(0.0, DurationSec - newVisible));
     }
 
     private List<string> GetOrderedSpeakerIds()

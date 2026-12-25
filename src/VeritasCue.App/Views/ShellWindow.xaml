@@ -25,6 +25,22 @@
     <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True" />
     <conv:InverseBoolConverter x:Key="InvBool" />
     <conv:NullToVisibilityConverter x:Key="NullToVis" />
+    <Style x:Key="SpeedToggleButtonStyle" TargetType="ToggleButton">
+      <Setter Property="Background" Value="#252A35" />
+      <Setter Property="Foreground" Value="#C8D0DF" />
+      <Setter Property="BorderBrush" Value="#363C4A" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="FontSize" Value="11" />
+      <Style.Triggers>
+        <Trigger Property="IsChecked" Value="True">
+          <Setter Property="Background" Value="#2D6CDF" />
+          <Setter Property="Foreground" Value="White" />
+          <Setter Property="BorderBrush" Value="#4D88F0" />
+          <Setter Property="FontWeight" Value="SemiBold" />
+        </Trigger>
+      </Style.Triggers>
+    </Style>
   </Window.Resources>
 
   <Grid>
@@ -33,9 +49,9 @@
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
-      <RowDefinition Height="1.15*" MinHeight="240" />
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="*" MinHeight="180" />
+      <RowDefinition Height="1.35*" MinHeight="380" />
+      <RowDefinition Height="6" />
+      <RowDefinition Height="*" MinHeight="160" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
@@ -168,16 +184,22 @@
       </Border>
     </StackPanel>
 
-    <!-- Middle Split: Video Player (Left) | Cue Details & Speakers (Right) -->
-    <Grid Grid.Row="4" Margin="8,8,8,4">
+    <!-- Middle Split: Video Player + Timeline (Left) | Inspector, Cue Details & Speakers (Right, full height) -->
+    <Grid Grid.Row="4" Margin="8,8,8,2">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="1.25*" MinWidth="360" />
+        <ColumnDefinition Width="1.3*" MinWidth="400" />
         <ColumnDefinition Width="8" />
         <ColumnDefinition Width="*" MinWidth="320" />
       </Grid.ColumnDefinitions>
 
+      <Grid Grid.Column="0">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*" MinHeight="200" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
       <!-- Video Player + Controls OUTSIDE VideoView (Airspace rule SPEC §3.5) -->
-      <Border Grid.Column="0" Background="#0D0F13" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4">
+      <Border Grid.Row="0" Background="#0D0F13" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4">
         <Grid>
           <Grid.RowDefinitions>
             <RowDefinition Height="*" />
@@ -216,30 +238,30 @@
                       Padding="12,4"
                       Margin="0,0,8,0" />
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                <Button Content="0.5×"
-                        Command="{Binding Player.SetPlaybackRateCommand}"
-                        CommandParameter="0.5"
-                        IsEnabled="{Binding Player.HasMedia}"
-                        Padding="6,3"
-                        FontSize="11"
-                        Margin="0,0,3,0"
-                        ToolTip="0.5× playback speed" />
-                <Button Content="0.75×"
-                        Command="{Binding Player.SetPlaybackRateCommand}"
-                        CommandParameter="0.75"
-                        IsEnabled="{Binding Player.HasMedia}"
-                        Padding="6,3"
-                        FontSize="11"
-                        Margin="0,0,3,0"
-                        ToolTip="0.75× playback speed" />
-                <Button Content="1×"
-                        Command="{Binding Player.SetPlaybackRateCommand}"
-                        CommandParameter="1.0"
-                        IsEnabled="{Binding Player.HasMedia}"
-                        Padding="6,3"
-                        FontSize="11"
-                        Margin="0,0,6,0"
-                        ToolTip="1× normal playback speed" />
+                <ToggleButton Content="0.5×"
+                              Style="{StaticResource SpeedToggleButtonStyle}"
+                              IsChecked="{Binding Player.IsHalfSpeed, Mode=OneWay}"
+                              Command="{Binding Player.SetPlaybackRateCommand}"
+                              CommandParameter="0.5"
+                              IsEnabled="{Binding Player.HasMedia}"
+                              Margin="0,0,3,0"
+                              ToolTip="0.5× playback speed" />
+                <ToggleButton Content="0.75×"
+                              Style="{StaticResource SpeedToggleButtonStyle}"
+                              IsChecked="{Binding Player.IsThreeQuarterSpeed, Mode=OneWay}"
+                              Command="{Binding Player.SetPlaybackRateCommand}"
+                              CommandParameter="0.75"
+                              IsEnabled="{Binding Player.HasMedia}"
+                              Margin="0,0,3,0"
+                              ToolTip="0.75× playback speed" />
+                <ToggleButton Content="1×"
+                              Style="{StaticResource SpeedToggleButtonStyle}"
+                              IsChecked="{Binding Player.IsNormalSpeed, Mode=OneWay}"
+                              Command="{Binding Player.SetPlaybackRateCommand}"
+                              CommandParameter="1.0"
+                              IsEnabled="{Binding Player.HasMedia}"
+                              Margin="0,0,6,0"
+                              ToolTip="1× normal playback speed" />
                 <ToggleButton Content="CC"
                               IsChecked="{Binding ShowCaptions, Mode=TwoWay}"
                               Padding="7,3"
@@ -264,13 +286,64 @@
         </Grid>
       </Border>
 
+      <!-- NLE Multi-Track Timeline (M7.5 item 1) -->
+      <Border Grid.Row="1" Margin="0,6,0,0" Background="#14171D" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Background="#1B1F27" Margin="0,0,0,1">
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,3">
+              <TextBlock Text="Timeline" FontWeight="SemiBold" FontSize="11.5" Foreground="#C8D0DF" VerticalAlignment="Center"
+                         ToolTip="Mouse wheel: zoom · Shift+wheel or horizontal scroll: pan" />
+              <TextBlock Text="{Binding Timeline.PanHint}"
+                         Visibility="{Binding Timeline.PanHint, Converter={StaticResource NullToVis}}"
+                         Foreground="#F9C74F"
+                         FontSize="11"
+                         VerticalAlignment="Center"
+                         Margin="10,0,0,0" />
+            </StackPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,2">
+              <TextBlock Text="{Binding Timeline.VisibleWindowText}" Foreground="#8D97AB" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ToggleButton Content="Follow playhead"
+                            IsChecked="{Binding Timeline.FollowPlayhead, Mode=TwoWay}"
+                            Padding="7,1"
+                            FontSize="11"
+                            Margin="0,0,8,0"
+                            ToolTip="Auto-scroll timeline with playhead (paused after manual pan or zoom; resumes on seek or Play)" />
+              <Button Content="−" Command="{Binding Timeline.ZoomOutCommand}" Padding="7,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom out" />
+              <Button Content="+" Command="{Binding Timeline.ZoomInCommand}" Padding="7,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom in" />
+              <Button Content="5 s" Command="{Binding Timeline.ZoomFiveSecondsCommand}" Padding="6,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom to 5 s window" />
+              <Button Content="Fit" Command="{Binding Timeline.ZoomFitCommand}" Padding="6,1" FontSize="11" ToolTip="Fit full recording" />
+            </StackPanel>
+          </DockPanel>
+          <ScrollViewer MaxHeight="240" MinHeight="155" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <controls:TimelineControl x:Name="TimelineView"
+                                      DurationSec="{Binding Timeline.DurationSec}"
+                                      PositionSec="{Binding Timeline.PositionSec}"
+                                      Zoom="{Binding Timeline.Zoom, Mode=TwoWay}"
+                                      ViewStartSec="{Binding Timeline.ViewStartSec, Mode=TwoWay}"
+                                      Lanes="{Binding Timeline.Lanes}"
+                                      Cues="{Binding Timeline.Cues}"
+                                      Speakers="{Binding Timeline.Speakers}"
+                                      SubjectSpeaker="{Binding Timeline.SubjectSpeaker}"
+                                      SpeakerTurns="{Binding Timeline.SpeakerTurns}"
+                                      Segments="{Binding Timeline.Segments}"
+                                      AcousticWindows="{Binding Timeline.AcousticWindows}"
+                                      Waveform="{Binding Timeline.Waveform}"
+                                      SpectrogramTiles="{Binding Timeline.SpectrogramTiles}"
+                                      SpeakerColors="{Binding Timeline.SpeakerColors}"
+                                      SpeakerLabels="{Binding Timeline.SpeakerLabels}"
+                                      SelectedCue="{Binding Timeline.SelectedCue, Mode=TwoWay}" />
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+      </Grid>
+
       <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" Background="Transparent" />
 
       <!-- Right Panel: Inspector + Cue Details + Speakers -->
       <TabControl Grid.Column="2" Background="#181B22" BorderBrush="#2C313C">
         <TabItem Header="Inspector">
-          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
-            <StackPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Background="Transparent" Padding="10">
+            <StackPanel Background="Transparent">
               <!-- Speaker selector -->
               <DockPanel Margin="0,0,0,10">
                 <TextBlock DockPanel.Dock="Left" Text="Speaker:" Foreground="#9AA4B8" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12" />
@@ -287,8 +360,7 @@
                     <TextBlock DockPanel.Dock="Right"
                                Text="{Binding Inspector.LatencyDisplay}"
                                FontSize="20"
-                               FontWeight="SemiBold"
-                               FontFamily="Consolas">
+                               FontWeight="SemiBold">
                       <TextBlock.Style>
                         <Style TargetType="TextBlock">
                           <Setter Property="Foreground" Value="#6F7A90" />
@@ -581,40 +653,8 @@
       </TabControl>
     </Grid>
 
-    <!-- NLE Multi-Track Timeline Row (M7.5 item 1) -->
-    <Border Grid.Row="5" Margin="8,4,8,4" Background="#14171D" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4">
-      <DockPanel>
-        <DockPanel DockPanel.Dock="Top" Background="#1B1F27" Margin="0,0,0,1">
-          <TextBlock DockPanel.Dock="Left" Text="Timeline" FontWeight="SemiBold" FontSize="11.5" Foreground="#C8D0DF" VerticalAlignment="Center" Margin="8,3" />
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,2">
-            <TextBlock Text="{Binding Timeline.VisibleWindowText}" Foreground="#8D97AB" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
-            <Button Content="−" Command="{Binding Timeline.ZoomOutCommand}" Padding="7,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom out" />
-            <Button Content="+" Command="{Binding Timeline.ZoomInCommand}" Padding="7,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom in" />
-            <Button Content="5 s" Command="{Binding Timeline.ZoomFiveSecondsCommand}" Padding="6,1" FontSize="11" Margin="0,0,3,0" ToolTip="Zoom to 5 s window" />
-            <Button Content="Fit" Command="{Binding Timeline.ZoomFitCommand}" Padding="6,1" FontSize="11" ToolTip="Fit full recording" />
-          </StackPanel>
-        </DockPanel>
-        <ScrollViewer MaxHeight="260" MinHeight="165" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <controls:TimelineControl x:Name="TimelineView"
-                                    DurationSec="{Binding Timeline.DurationSec}"
-                                    PositionSec="{Binding Timeline.PositionSec}"
-                                    Zoom="{Binding Timeline.Zoom, Mode=TwoWay}"
-                                    ViewStartSec="{Binding Timeline.ViewStartSec, Mode=TwoWay}"
-                                    Lanes="{Binding Timeline.Lanes}"
-                                    Cues="{Binding Timeline.Cues}"
-                                    Speakers="{Binding Timeline.Speakers}"
-                                    SubjectSpeaker="{Binding Timeline.SubjectSpeaker}"
-                                    SpeakerTurns="{Binding Timeline.SpeakerTurns}"
-                                    Segments="{Binding Timeline.Segments}"
-                                    AcousticWindows="{Binding Timeline.AcousticWindows}"
-                                    Waveform="{Binding Timeline.Waveform}"
-                                    SpectrogramTiles="{Binding Timeline.SpectrogramTiles}"
-                                    SpeakerColors="{Binding Timeline.SpeakerColors}"
-                                    SpeakerLabels="{Binding Timeline.SpeakerLabels}"
-                                    SelectedCue="{Binding Timeline.SelectedCue, Mode=TwoWay}" />
-        </ScrollViewer>
-      </DockPanel>
-    </Border>
+    <!-- Horizontal splitter between top workspace and Transcript -->
+    <GridSplitter Grid.Row="5" Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="Transparent" />
 
     <!-- Transcript DataGrid (Virtualized) -->
     <Border Grid.Row="6" Margin="8,4,8,6" Background="#181B22" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4">

@@ -26,6 +26,8 @@ public partial class ShellWindow : Window
         TimelineView.SeekRequested += sec => _viewModel.SeekToSeconds(sec);
         TimelineView.CueSelected += cue => _viewModel.CueDetail.SelectedCue = cue;
         TimelineView.SpeakerTurnRightClicked += OnTimelineSpeakerTurnRightClicked;
+        TimelineView.PanRequested += (delta, invert) => _viewModel.Timeline.PanByWheel(delta, invert);
+        TimelineView.ZoomAtAnchorRequested += (factor, anchorFrac) => _viewModel.Timeline.ZoomAtAnchor(factor, anchorFrac);
         _viewModel.OpenSettingsRequested += OnOpenSettingsRequested;
         _viewModel.Transcript.PropertyChanged += OnTranscriptPropertyChanged;
     }

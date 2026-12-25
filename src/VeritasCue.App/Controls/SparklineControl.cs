@@ -101,6 +101,7 @@ public sealed class SparklineControl : FrameworkElement
     public SparklineControl()
     {
         ClipToBounds = true;
+        IsHitTestVisible = false;
     }
 
     protected override void OnRender(DrawingContext dc)

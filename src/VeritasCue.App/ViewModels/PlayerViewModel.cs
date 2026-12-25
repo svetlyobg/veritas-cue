@@ -72,6 +72,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     }
 
     public event Action<double>? PositionUpdated;
+    public event Action? PlayRequested;
 
     public PlayerViewModel()
     {
@@ -142,6 +143,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             _mediaPlayer.Stop();
         }
 
+        PlayRequested?.Invoke();
         _mediaPlayer.Play();
     }
 
