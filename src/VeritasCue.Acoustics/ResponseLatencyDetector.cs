@@ -68,8 +68,8 @@ public static class ResponseLatencyDetector
 
             if (isSrtImport)
             {
-                TranscriptSegment? promptSeg = FindBestSegmentForTurn(transcript, prev);
-                TranscriptSegment? answerSeg = FindBestSegmentForTurn(transcript, curr);
+                TranscriptSegment? promptSeg = FindBoundarySegmentForTurn(transcript, prev, pickLast: true);
+                TranscriptSegment? answerSeg = FindBoundarySegmentForTurn(transcript, curr, pickLast: false);
                 if (promptSeg is null || answerSeg is null)
                 {
                     continue;
@@ -302,12 +302,10 @@ public static class ResponseLatencyDetector
         return best;
     }
 
-    private static TranscriptSegment? FindBestSegmentForTurn(Transcript transcript, SpeakerTurn turn)
+    private static TranscriptSegment? FindBoundarySegmentForTurn(Transcript transcript, SpeakerTurn turn, bool pickLast)
     {
-        TranscriptSegment? bestMatchingSpeaker = null;
-        double bestMatchingOverlap = 0.0;
-        TranscriptSegment? bestAny = null;
-        double bestAnyOverlap = 0.0;
+        TranscriptSegment? boundaryMatchingSpeaker = null;
+        TranscriptSegment? boundaryAny = null;
 
         foreach (TranscriptSegment seg in transcript.Segments)
         {
@@ -317,22 +315,34 @@ public static class ResponseLatencyDetector
                 continue;
             }
 
-            if (ov > bestAnyOverlap)
+            if (IsBetterBoundary(seg, boundaryAny, pickLast))
             {
-                bestAnyOverlap = ov;
-                bestAny = seg;
+                boundaryAny = seg;
             }
 
             if (seg.Speaker is null || string.Equals(seg.Speaker, turn.Speaker, StringComparison.Ordinal))
             {
-                if (ov > bestMatchingOverlap)
+                if (IsBetterBoundary(seg, boundaryMatchingSpeaker, pickLast))
                 {
-                    bestMatchingOverlap = ov;
-                    bestMatchingSpeaker = seg;
+                    boundaryMatchingSpeaker = seg;
                 }
             }
         }
 
-        return bestMatchingSpeaker ?? bestAny;
+        return boundaryMatchingSpeaker ?? boundaryAny;
+    }
+
+    private static bool IsBetterBoundary(TranscriptSegment candidate, TranscriptSegment? current, bool pickLast)
+    {
+        if (current is null)
+        {
+            return true;
+        }
+
+        return pickLast
+            ? candidate.EndSec > current.EndSec ||
+              (candidate.EndSec == current.EndSec && candidate.StartSec > current.StartSec)
+            : candidate.StartSec < current.StartSec ||
+              (candidate.StartSec == current.StartSec && candidate.EndSec < current.EndSec);
     }
 }

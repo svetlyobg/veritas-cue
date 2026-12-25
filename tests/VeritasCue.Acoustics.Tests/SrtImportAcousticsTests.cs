@@ -183,4 +183,68 @@ public sealed class SrtImportAcousticsTests
         res.Cues[0].StartSec.Should().Be(12.0);
         res.Cues[0].EndSec.Should().Be(14.5);
     }
+
+    [Fact]
+    public void ResponseLatencyDetector_SrtImport_MultiCuePromptTurn_UsesLastPromptCueAndFirstAnswerCue()
+    {
+        // Prompt turn spans 3 SRT cues (longest is cue 1, shortest is cue 3 at the end of the turn).
+        // Answer turn spans 2 SRT cues (shortest is cue 4 at the start of the turn, longest is cue 5).
+        string srt = """
+            1
+            00:00:00,000 --> 00:00:04,000
+            First I want to ask about the release timeline.
+
+            2
+            00:00:04,200 --> 00:00:07,500
+            Specifically the schedule changes from last week.
+
+            3
+            00:00:07,700 --> 00:00:09,000
+            Why was it moved?
+
+            4
+            00:00:11,000 --> 00:00:12,200
+            Because of testing.
+
+            5
+            00:00:12,400 --> 00:00:16,000
+            We needed extra validation before publishing the release.
+            """;
+
+        Transcript parsed = SrtReader.Parse(srt, LanguageMode.En);
+        List<TranscriptSegment> attributed =
+        [
+            parsed.Segments[0] with { Speaker = "S1" },
+            parsed.Segments[1] with { Speaker = "S1" },
+            parsed.Segments[2] with { Speaker = "S1" },
+            parsed.Segments[3] with { Speaker = "S2" },
+            parsed.Segments[4] with { Speaker = "S2" },
+        ];
+        Transcript transcript = parsed with { Segments = attributed };
+
+        List<SpeakerTurn> turns =
+        [
+            new SpeakerTurn("S1", 0.0, 9.0),
+            new SpeakerTurn("S2", 11.0, 16.0),
+        ];
+
+        ResponseLatencyDetectionResult res = ResponseLatencyDetector.DetectWithMeasurements(
+            turns,
+            subjectSpeaker: "S2",
+            transcript,
+            frames: [],
+            MakeBaseline(),
+            new Thresholds(),
+            isLowSnr: false);
+
+        // Must measure cue 3 end (9.0) -> cue 4 start (11.0) = 2.0 s, NOT max-overlap cue 1 (4.0) -> cue 5 (12.4).
+        res.Measurements.Should().ContainSingle();
+        res.Measurements[0].PromptEndSec.Should().Be(9.0);
+        res.Measurements[0].AnswerStartSec.Should().Be(11.0);
+        res.Measurements[0].LatencySec.Should().Be(2.0);
+
+        res.Cues.Should().ContainSingle();
+        res.Cues[0].StartSec.Should().Be(9.0);
+        res.Cues[0].EndSec.Should().Be(11.0);
+    }
 }
