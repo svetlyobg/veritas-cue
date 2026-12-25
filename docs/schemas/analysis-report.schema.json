@@ -1156,6 +1156,16 @@
     },
     "disclaimer": {
       "type": "string"
+    },
+    "limitations": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "default": null
     }
   },
   "required": [

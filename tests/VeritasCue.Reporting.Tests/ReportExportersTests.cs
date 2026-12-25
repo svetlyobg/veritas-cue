@@ -4,6 +4,7 @@ using FluentAssertions;
 using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Serialization;
+using VeritasCue.Core.Text;
 using Xunit;
 
 namespace VeritasCue.Reporting.Tests;
@@ -176,6 +177,56 @@ public sealed class ReportExportersTests
         md.Should().Contain(report.Disclaimer);
         md.Should().Contain("**S1 (Lead, subject):**");
         md.Should().NotContain("**S2 (Host):**");
+    }
+
+    [Fact]
+    public async Task SrtImportReport_IncludesLimitationInJsonAndMarkdown()
+    {
+        string srt = """
+            1
+            00:00:01,000 --> 00:00:04,000
+            Добър ден, благодаря за поканата.
+
+            2
+            00:00:06,000 --> 00:00:09,000
+            Здравейте, радвам се да участвам.
+            """;
+
+        Transcript srtTranscript = SrtReader.Parse(srt, LanguageMode.Bg);
+        AnalysisReport baseReport = BuildBulgarianFixture();
+
+        var fusion = new CueFusionService();
+        AnalysisReport report = fusion.Fuse(
+            baseReport.Source,
+            baseReport.Probe,
+            baseReport.Settings with { ImportedSrtPath = "synthetic.srt" },
+            srtTranscript,
+            baseReport.Diarization,
+            baseReport.Acoustics,
+            createdUtc: FixedUtc,
+            appVersion: "0.1.0");
+
+        report.Limitations.Should().NotBeNull();
+        report.Limitations.Should().Contain(SrtReader.ImportedSrtLimitation);
+
+        string md = new MarkdownReportExporter().Render(report);
+        md.Should().Contain(SrtReader.ImportedSrtLimitation);
+
+        string tempPath = Path.Combine(Path.GetTempPath(), $"vcue-srt-test-{Guid.NewGuid():N}.json");
+        try
+        {
+            await new JsonReportExporter().ExportAsync(report, tempPath);
+            string json = await File.ReadAllTextAsync(tempPath, Encoding.UTF8);
+            json.Should().Contain("\"limitations\"");
+            json.Should().Contain(SrtReader.ImportedSrtLimitation);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
     }
 
     private static async Task AssertMatchesGoldenAsync(string fileName, string actual)

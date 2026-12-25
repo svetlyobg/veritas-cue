@@ -63,6 +63,10 @@ public sealed class CueFusionService
             ? appVersion
             : GetDefaultAppVersion();
 
+        IReadOnlyList<string>? limitations = SrtReader.IsSrtImport(transcript)
+            ? [SrtReader.ImportedSrtLimitation]
+            : null;
+
         return new AnalysisReport(
             SchemaVersion: VeritasJson.SchemaVersion,
             AppVersion: resolvedVersion,
@@ -78,7 +82,8 @@ public sealed class CueFusionService
             Cues: fusedCues,
             Lanes: lanes,
             Quality: quality,
-            Disclaimer: VeritasJson.DefaultDisclaimer);
+            Disclaimer: VeritasJson.DefaultDisclaimer,
+            Limitations: limitations);
     }
 
     public IReadOnlyList<Cue> FuseCues(

@@ -16,6 +16,33 @@ public static class SrtReader
 {
     public const string ImportedModelName = "srt-import";
 
+    public const string ImportedSrtLimitation =
+        "Transcript imported from SRT; word timings are approximate, word-level timing cues disabled";
+
+    public static bool IsSrtImport(Transcript? transcript) =>
+        transcript is not null &&
+        string.Equals(transcript.ModelName, ImportedModelName, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Returns the original SRT cue ID before any speaker-attribution split suffix
+    /// (e.g. <c>"s0001a"</c> or <c>"s0001_2"</c> -&gt; <c>"s0001"</c>).
+    /// </summary>
+    public static string GetBaseCueId(string segmentId)
+    {
+        if (string.IsNullOrEmpty(segmentId) || segmentId.Length < 2 || (segmentId[0] != 's' && segmentId[0] != 'S'))
+        {
+            return segmentId;
+        }
+
+        int i = 1;
+        while (i < segmentId.Length && char.IsAsciiDigit(segmentId[i]))
+        {
+            i++;
+        }
+
+        return i > 1 ? segmentId[..i] : segmentId;
+    }
+
     private static readonly Regex TimestampLineRegex = new(
         @"^\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})",
         RegexOptions.Compiled);

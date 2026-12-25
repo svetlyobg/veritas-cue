@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using VeritasCue.Core.Baseline;
 using VeritasCue.Core.Models;
+using VeritasCue.Core.Text;
 
 namespace VeritasCue.Acoustics;
 
@@ -71,6 +72,7 @@ public static class FillerCueDetector
         ArgumentNullException.ThrowIfNull(frames);
         ArgumentNullException.ThrowIfNull(baseline);
 
+        bool isSrtImport = SrtReader.IsSrtImport(transcript);
         bool diarizationActive = diarization is { Enabled: true } && !string.IsNullOrWhiteSpace(diarization.SubjectSpeaker);
         string? subjectSpeaker = diarizationActive ? diarization!.SubjectSpeaker : null;
 
@@ -88,18 +90,22 @@ public static class FillerCueDetector
                 continue;
             }
 
-            ExtractLexiconFillers(seg, allMarkers);
+            ExtractLexiconFillers(seg, allMarkers, allowWordGapIsolation: !isSrtImport);
         }
 
         // 2. Collect acoustic fallback markers ("filler?", confidence 0.4) on subject speech.
-        ExtractAcousticFallbackFillers(
-            frames,
-            transcript,
-            effectiveSubjectRanges,
-            overlapRanges,
-            subjectSpeaker,
-            isLowSnr,
-            allMarkers);
+        // Disabled for SRT imports because word timings are synthetic and word-gap timing is unreliable.
+        if (!isSrtImport)
+        {
+            ExtractAcousticFallbackFillers(
+                frames,
+                transcript,
+                effectiveSubjectRanges,
+                overlapRanges,
+                subjectSpeaker,
+                isLowSnr,
+                allMarkers);
+        }
 
         allMarkers.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
 
@@ -242,7 +248,10 @@ public static class FillerCueDetector
         return new FillerDetectionResult(allMarkers, cues);
     }
 
-    public static void ExtractLexiconFillers(TranscriptSegment seg, List<FillerMarker> output)
+    public static void ExtractLexiconFillers(
+        TranscriptSegment seg,
+        List<FillerMarker> output,
+        bool allowWordGapIsolation = true)
     {
         IReadOnlyList<TranscriptWord> words = seg.Words;
         if (words.Count == 0)
@@ -310,7 +319,7 @@ public static class FillerCueDetector
                 ((isBg || !isEn) && BgConservativeFillers.Contains(clean)) ||
                 ((isEn || !isBg) && EnConservativeFillers.Contains(clean));
 
-            if (consHit && IsSentenceInitialOrIsolated(words, i))
+            if (consHit && IsSentenceInitialOrIsolated(words, i, allowWordGapIsolation))
             {
                 output.Add(new FillerMarker(
                     StartSec: Math.Round(w.StartSec, 3),
@@ -324,7 +333,10 @@ public static class FillerCueDetector
         }
     }
 
-    internal static bool IsSentenceInitialOrIsolated(IReadOnlyList<TranscriptWord> words, int index)
+    internal static bool IsSentenceInitialOrIsolated(
+        IReadOnlyList<TranscriptWord> words,
+        int index,
+        bool allowWordGapIsolation = true)
     {
         if (words.Count == 1)
         {
@@ -349,11 +361,11 @@ public static class FillerCueDetector
 
         // Isolated: preceded by comma or pause >= 0.25 s AND followed by comma, sentence-end, segment-end, or pause >= 0.25 s
         bool precededByBreak = (prevRaw.Length > 0 && prevRaw[^1] == ',') ||
-                               (curr.StartSec - prev.EndSec >= IsolatedPauseGapSec);
+                               (allowWordGapIsolation && curr.StartSec - prev.EndSec >= IsolatedPauseGapSec);
 
         bool followedByBreak = index == words.Count - 1 ||
                                (currRaw.Length > 0 && (currRaw[^1] == ',' || SentenceEndChars.Contains(currRaw[^1]))) ||
-                               (words[index + 1].StartSec - curr.EndSec >= IsolatedPauseGapSec);
+                               (allowWordGapIsolation && words[index + 1].StartSec - curr.EndSec >= IsolatedPauseGapSec);
 
         return precededByBreak && followedByBreak;
     }

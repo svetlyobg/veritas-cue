@@ -1,5 +1,6 @@
 using VeritasCue.Core.Baseline;
 using VeritasCue.Core.Models;
+using VeritasCue.Core.Text;
 
 namespace VeritasCue.Acoustics;
 
@@ -52,7 +53,8 @@ public static class ResponseLatencyDetector
             .ThenBy(t => t.EndSec)
             .ToList();
 
-        var pairs = new List<(SpeakerTurn Prompt, SpeakerTurn Answer, double GapSec)>();
+        bool isSrtImport = SrtReader.IsSrtImport(transcript);
+        var pairs = new List<(SpeakerTurn Prompt, SpeakerTurn Answer, double GapSec, double GapStartSec, double GapEndSec)>();
         for (int i = 1; i < ordered.Count; i++)
         {
             SpeakerTurn prev = ordered[i - 1];
@@ -64,6 +66,35 @@ public static class ResponseLatencyDetector
                 continue;
             }
 
+            if (isSrtImport)
+            {
+                TranscriptSegment? promptSeg = FindBestSegmentForTurn(transcript, prev);
+                TranscriptSegment? answerSeg = FindBestSegmentForTurn(transcript, curr);
+                if (promptSeg is null || answerSeg is null)
+                {
+                    continue;
+                }
+
+                // Suppress when both turns fall inside the same original SRT cue.
+                if (string.Equals(
+                    SrtReader.GetBaseCueId(promptSeg.Id),
+                    SrtReader.GetBaseCueId(answerSeg.Id),
+                    StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                // Keep cue-boundary latency only when the gap comes from SRT cue timestamps.
+                double srtGap = answerSeg.StartSec - promptSeg.EndSec;
+                if (srtGap <= 0.0 || srtGap > MaxLatencySec)
+                {
+                    continue;
+                }
+
+                pairs.Add((prev, curr, srtGap, promptSeg.EndSec, answerSeg.StartSec));
+                continue;
+            }
+
             double gap = curr.StartSec - prev.EndSec;
             // Negative gaps (interruptions/overlap) and very long unrelated silences are not cues.
             if (gap < 0.0 || gap > MaxLatencySec)
@@ -71,7 +102,7 @@ public static class ResponseLatencyDetector
                 continue;
             }
 
-            pairs.Add((prev, curr, gap));
+            pairs.Add((prev, curr, gap, prev.EndSec, curr.StartSec));
         }
 
         if (pairs.Count == 0)
@@ -92,7 +123,7 @@ public static class ResponseLatencyDetector
 
         var cues = new List<Cue>();
         var measurements = new List<ResponseLatencyMeasurement>(pairs.Count);
-        foreach (var (prompt, answer, gap) in pairs)
+        foreach (var (prompt, answer, gap, gapStartSec, gapEndSec) in pairs)
         {
             bool qPunct = EndedWithQuestionMark(transcript, prompt);
             bool qF0 = HasRisingFinalF0(frames, prompt);
@@ -100,8 +131,8 @@ public static class ResponseLatencyDetector
             bool exceeds = gap >= cutoffSec && isQuestion;
 
             measurements.Add(new ResponseLatencyMeasurement(
-                PromptEndSec: Math.Round(prompt.EndSec, 3),
-                AnswerStartSec: Math.Round(answer.StartSec, 3),
+                PromptEndSec: Math.Round(gapStartSec, 3),
+                AnswerStartSec: Math.Round(gapEndSec, 3),
                 LatencySec: Math.Round(gap, 3),
                 ThresholdSec: Math.Round(cutoffSec, 3),
                 ExceedsThreshold: exceeds,
@@ -154,8 +185,8 @@ public static class ResponseLatencyDetector
                 Source: CueSource.Acoustic,
                 Severity: severity,
                 Confidence: Math.Round(confidence, 3),
-                StartSec: Math.Round(prompt.EndSec, 3),
-                EndSec: Math.Round(answer.StartSec, 3),
+                StartSec: Math.Round(gapStartSec, 3),
+                EndSec: Math.Round(gapEndSec, 3),
                 Title: "Delayed response after question",
                 Explanation: explanation,
                 Evidence: [new Evidence(answerSeg?.Id, answerSeg?.Text, metrics)],
@@ -269,5 +300,39 @@ public static class ResponseLatencyDetector
         }
 
         return best;
+    }
+
+    private static TranscriptSegment? FindBestSegmentForTurn(Transcript transcript, SpeakerTurn turn)
+    {
+        TranscriptSegment? bestMatchingSpeaker = null;
+        double bestMatchingOverlap = 0.0;
+        TranscriptSegment? bestAny = null;
+        double bestAnyOverlap = 0.0;
+
+        foreach (TranscriptSegment seg in transcript.Segments)
+        {
+            double ov = Math.Min(turn.EndSec, seg.EndSec) - Math.Max(turn.StartSec, seg.StartSec);
+            if (ov <= 0.0)
+            {
+                continue;
+            }
+
+            if (ov > bestAnyOverlap)
+            {
+                bestAnyOverlap = ov;
+                bestAny = seg;
+            }
+
+            if (seg.Speaker is null || string.Equals(seg.Speaker, turn.Speaker, StringComparison.Ordinal))
+            {
+                if (ov > bestMatchingOverlap)
+                {
+                    bestMatchingOverlap = ov;
+                    bestMatchingSpeaker = seg;
+                }
+            }
+        }
+
+        return bestMatchingSpeaker ?? bestAny;
     }
 }

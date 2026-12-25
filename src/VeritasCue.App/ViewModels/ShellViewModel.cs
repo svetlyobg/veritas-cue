@@ -13,6 +13,7 @@ using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Pipeline;
 using VeritasCue.Core.Serialization;
+using VeritasCue.Core.Text;
 using VeritasCue.Llm;
 using VeritasCue.Reporting;
 
@@ -1017,6 +1018,16 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         CaptionSpeakerPrefix = prefix;
+
+        // SRT word timings are synthetic (proportional by character count): highlight the whole cue instead of active word.
+        if (SrtReader.IsSrtImport(_currentReport.Transcript))
+        {
+            CaptionBeforeWord = string.Empty;
+            CaptionActiveWord = active.Text;
+            CaptionAfterWord = string.Empty;
+            HasActiveCaption = true;
+            return;
+        }
 
         if (active.Words.Count == 0)
         {

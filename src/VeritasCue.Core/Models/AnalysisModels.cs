@@ -128,4 +128,5 @@ public sealed record AnalysisReport(
     IReadOnlyList<Cue> Cues,
     IReadOnlyList<TimelineLane> Lanes,
     IReadOnlyList<QualityFlag> Quality,
-    string Disclaimer);
+    string Disclaimer,
+    IReadOnlyList<string>? Limitations = null);

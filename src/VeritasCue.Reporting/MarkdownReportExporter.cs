@@ -5,6 +5,7 @@ using VeritasCue.Core.Diarization;
 using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Pipeline;
+using VeritasCue.Core.Text;
 
 namespace VeritasCue.Reporting;
 
@@ -445,6 +446,30 @@ public sealed class MarkdownReportExporter : IReportExporter
         sb.Append("- Acoustic features are sensitive to microphone distance, background noise, and audio compression; low-SNR or clipped audio reduces confidence or disables energy cues.\n");
         sb.Append("- Automatic speech recognition and speaker diarization errors (especially during overlapping speech) can affect word timestamps, pause detection, and speaker attribution.\n");
         sb.Append("- Whisper tends to drop non-lexical filled pauses (e.g. \"ъъъ\"/\"um\"); filler detection therefore combines a bg/en lexicon with an acoustic fallback (150–600 ms flat-F0 voiced segments without words, confidence 0.4).\n");
+
+        bool hasSrtLimitation = false;
+        if (report.Limitations is { Count: > 0 })
+        {
+            foreach (string limitation in report.Limitations)
+            {
+                if (string.IsNullOrWhiteSpace(limitation))
+                {
+                    continue;
+                }
+
+                if (string.Equals(limitation, SrtReader.ImportedSrtLimitation, StringComparison.Ordinal))
+                {
+                    hasSrtLimitation = true;
+                }
+
+                sb.Append("- ").Append(limitation).Append('\n');
+            }
+        }
+
+        if (!hasSrtLimitation && SrtReader.IsSrtImport(report.Transcript))
+        {
+            sb.Append("- ").Append(SrtReader.ImportedSrtLimitation).Append('\n');
+        }
     }
 
     private static string FormatLanguages(Transcript transcript)

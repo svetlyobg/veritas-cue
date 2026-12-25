@@ -1,5 +1,6 @@
 using VeritasCue.Core.Baseline;
 using VeritasCue.Core.Models;
+using VeritasCue.Core.Text;
 
 namespace VeritasCue.Acoustics;
 
@@ -21,6 +22,47 @@ public static class PauseDetector
         string? subjectSpeaker = null)
     {
         var pauses = new List<PauseSample>();
+
+        if (SrtReader.IsSrtImport(transcript))
+        {
+            // Word timings in SRT imports are synthetic (proportional by character count).
+            // Suppress intra-cue pauses; keep only cue-boundary gaps derived from SRT timestamps.
+            TranscriptSegment? prevSeg = null;
+            foreach (TranscriptSegment seg in transcript.Segments)
+            {
+                if (seg.Overlap ||
+                    (!string.IsNullOrWhiteSpace(subjectSpeaker) &&
+                     seg.Speaker is not null &&
+                     !string.Equals(seg.Speaker, subjectSpeaker, StringComparison.Ordinal)))
+                {
+                    prevSeg = null;
+                    continue;
+                }
+
+                if (prevSeg is not null &&
+                    !string.Equals(SrtReader.GetBaseCueId(prevSeg.Id), SrtReader.GetBaseCueId(seg.Id), StringComparison.Ordinal))
+                {
+                    double gap = seg.StartSec - prevSeg.EndSec;
+                    if (gap >= MinTrackedGapSec && gap <= MaxSameTurnInterSegmentGapSec)
+                    {
+                        double mid = 0.5 * (prevSeg.EndSec + seg.StartSec);
+                        if (BaselineService.IsInRanges(mid, subjectRanges))
+                        {
+                            pauses.Add(new PauseSample(
+                                StartSec: Math.Round(prevSeg.EndSec, 3),
+                                EndSec: Math.Round(seg.StartSec, 3),
+                                DurationSec: Math.Round(gap, 3),
+                                SegmentId: seg.Id));
+                        }
+                    }
+                }
+
+                prevSeg = seg;
+            }
+
+            return pauses;
+        }
+
         bool hasWords = transcript.Segments.Any(s => s.Words.Count > 0);
 
         if (hasWords)
