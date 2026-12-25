@@ -329,4 +329,49 @@ public sealed class SrtImportAcousticsTests
 
         vadRes.Cues.Should().BeEmpty("continuous VAD speech fills the gap");
     }
+
+    [Fact]
+    public void ResponseLatencyDetector_ShortVocalisationInsideGap_KeepsCueWithLoweredConfidenceAndEvidence()
+    {
+        var transcript = new Transcript(
+            "1.0", LanguageCode.En, new Dictionary<LanguageCode, double> { [LanguageCode.En] = 1.0 }, false, "whisper",
+            [
+                new TranscriptSegment("s0001", 0.0, 4.0, "When did you sign the contract?", LanguageCode.En, 0.9f, 0.0f, [], "S2"),
+                new TranscriptSegment("s0002", 7.0, 10.0, "On Thursday afternoon.", LanguageCode.En, 0.9f, 0.0f, [], "S1"),
+            ]);
+        List<SpeakerTurn> turns =
+        [
+            new SpeakerTurn("S2", 0.0, 4.0),
+            new SpeakerTurn("S1", 7.0, 10.0), // 3.0 s gap [4.0..7.0]
+        ];
+
+        var silentGapFrames = new List<AcousticFrameSample>();
+        var shortVocFrames = new List<AcousticFrameSample>();
+        for (int i = 0; i < 1000; i++)
+        {
+            double t = i * 0.01;
+            bool baseSpeech = t < 4.0 || t >= 7.0;
+            bool shortVoc = t >= 5.20 && t < 5.50; // 0.30 s vocalisation inside the 3.0 s gap
+            silentGapFrames.Add(new AcousticFrameSample(t, t + 0.01, baseSpeech ? -20.0 : -55.0, baseSpeech ? 150.0 : null, baseSpeech));
+            bool withVocSpeech = baseSpeech || shortVoc;
+            shortVocFrames.Add(new AcousticFrameSample(t, t + 0.01, withVocSpeech ? -20.0 : -55.0, withVocSpeech ? 150.0 : null, withVocSpeech));
+        }
+
+        ResponseLatencyDetectionResult cleanRes = ResponseLatencyDetector.DetectWithMeasurements(
+            turns, "S1", transcript, silentGapFrames, MakeBaseline(), new Thresholds(), isLowSnr: false);
+        ResponseLatencyDetectionResult vocRes = ResponseLatencyDetector.DetectWithMeasurements(
+            turns, "S1", transcript, shortVocFrames, MakeBaseline(), new Thresholds(), isLowSnr: false);
+
+        cleanRes.Cues.Should().ContainSingle();
+        vocRes.Cues.Should().ContainSingle("a 0.3 s vocalisation inside a 3 s gap should not reject the cue");
+
+        Cue cleanCue = cleanRes.Cues[0];
+        Cue vocCue = vocRes.Cues[0];
+        vocCue.Confidence.Should().BeLessThan(cleanCue.Confidence);
+        vocCue.Confidence.Should().BeApproximately(Math.Round(cleanCue.Confidence * ResponseLatencyDetector.ShortVocalisationConfidenceFactor, 3), 0.002);
+        vocCue.Evidence.Should().ContainSingle();
+        vocCue.Evidence[0].Metrics.Should().ContainKey("gapContainsShortVocalisation")
+            .WhoseValue.Should().Be(1.0);
+        cleanCue.Evidence[0].Metrics.Should().NotContainKey("gapContainsShortVocalisation");
+    }
 }

@@ -56,7 +56,8 @@ public sealed class SrtReaderTests
     {
         string srt = "1\r\n00:00:00,500 --> 00:00:02,500\r\nИван: Добър ден.\r\n\r\n" +
                      "2\r\n00:00:03,000 --> 00:00:05,000\r\nS2: Здравейте.\r\n\r\n" +
-                     "3\r\n00:00:05,500 --> 00:00:07,500\r\nМария: Готови сме.\r\n\r\n";
+                     "3\r\n00:00:05,500 --> 00:00:07,500\r\nМария: Готови сме.\r\n\r\n" +
+                     "4\r\n00:00:08,000 --> 00:00:10,000\r\nМария: Нека започваме.\r\n\r\n";
 
         var known = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
@@ -67,7 +68,7 @@ public sealed class SrtReaderTests
         SrtParseResult parsed = SrtReader.ParseWithSpeakers(srt, LanguageMode.Bg, known);
 
         parsed.HasSpeakerHints.Should().BeTrue();
-        parsed.Transcript.Segments.Should().HaveCount(3);
+        parsed.Transcript.Segments.Should().HaveCount(4);
 
         parsed.Transcript.Segments[0].Speaker.Should().Be("S1");
         parsed.Transcript.Segments[0].Text.Should().Be("Добър ден.");
@@ -78,7 +79,56 @@ public sealed class SrtReaderTests
 
         parsed.Transcript.Segments[2].Speaker.Should().Be("S3");
         parsed.Transcript.Segments[2].Text.Should().Be("Готови сме.");
+        parsed.Transcript.Segments[3].Speaker.Should().Be("S3");
+        parsed.Transcript.Segments[3].Text.Should().Be("Нека започваме.");
         parsed.SpeakerLabels.Should().ContainKey("S3").WhoseValue.Should().Be("Мария");
+    }
+
+    [Fact]
+    public void ParseWithSpeakers_ForeignSrtWithSingleHeadingPrefix_DoesNotCreateSpeaker()
+    {
+        string srt = "1\r\n00:00:00,500 --> 00:00:03,000\r\nВажно: Проверете датата на документа.\r\n\r\n" +
+                     "2\r\n00:00:03,500 --> 00:00:06,000\r\nВсички материали са качени в папката.\r\n\r\n" +
+                     "3\r\n00:00:06,500 --> 00:00:09,000\r\n[Музика]: Тиха фонова мелодия.\r\n\r\n" +
+                     "4\r\n00:00:09,500 --> 00:00:12,000\r\n[Музика]: Край на записа.\r\n\r\n" +
+                     "5\r\n00:00:12,500 --> 00:00:15,000\r\nNote: This is a caption note.\r\n\r\n" +
+                     "6\r\n00:00:15,500 --> 00:00:18,000\r\nNote: Second caption note.\r\n\r\n";
+
+        SrtParseResult parsed = SrtReader.ParseWithSpeakers(srt, LanguageMode.AutoCodeSwitch, knownSpeakerLabels: null);
+
+        parsed.HasSpeakerHints.Should().BeFalse();
+        parsed.SpeakerLabels.Should().BeEmpty();
+        parsed.Transcript.Segments.Should().HaveCount(6);
+        parsed.Transcript.Segments.Should().OnlyContain(s => s.Speaker == null);
+        parsed.Transcript.Segments[0].Text.Should().Be("Важно: Проверете датата на документа.");
+    }
+
+    [Fact]
+    public void ParseWithSpeakers_TwoUnknownLabelsAlternatingAcrossCues_CreatesTwoSpeakers()
+    {
+        string srt = "1\r\n00:00:00,500 --> 00:00:02,500\r\nЕлена: Как мина срещата?\r\n\r\n" +
+                     "2\r\n00:00:03,000 --> 00:00:05,500\r\nПетър: Доста продуктивно, уточнихме срока.\r\n\r\n" +
+                     "3\r\n00:00:06,000 --> 00:00:08,000\r\nЕлена: Кога започваме тестването?\r\n\r\n" +
+                     "4\r\n00:00:08,500 --> 00:00:11,000\r\nПетър: В понеделник сутринта.\r\n\r\n";
+
+        SrtParseResult parsed = SrtReader.ParseWithSpeakers(srt, LanguageMode.Bg, knownSpeakerLabels: null);
+
+        parsed.HasSpeakerHints.Should().BeTrue();
+        parsed.SpeakerLabels.Should().HaveCount(2);
+        parsed.SpeakerLabels.Values.Should().BeEquivalentTo(["Елена", "Петър"]);
+
+        parsed.Transcript.Segments.Should().HaveCount(4);
+        string elenaId = parsed.SpeakerLabels.Single(kv => kv.Value == "Елена").Key;
+        string petarId = parsed.SpeakerLabels.Single(kv => kv.Value == "Петър").Key;
+
+        parsed.Transcript.Segments[0].Speaker.Should().Be(elenaId);
+        parsed.Transcript.Segments[0].Text.Should().Be("Как мина срещата?");
+        parsed.Transcript.Segments[1].Speaker.Should().Be(petarId);
+        parsed.Transcript.Segments[1].Text.Should().Be("Доста продуктивно, уточнихме срока.");
+        parsed.Transcript.Segments[2].Speaker.Should().Be(elenaId);
+        parsed.Transcript.Segments[2].Text.Should().Be("Кога започваме тестването?");
+        parsed.Transcript.Segments[3].Speaker.Should().Be(petarId);
+        parsed.Transcript.Segments[3].Text.Should().Be("В понеделник сутринта.");
     }
 
     [Fact]

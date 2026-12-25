@@ -21,6 +21,9 @@ public static class ResponseLatencyDetector
     public const double FinalRisingWindowSec = 0.30;
     public const double MinRisingF0DeltaHz = 15.0;
     public const double MinRisingF0Ratio = 1.10;
+    public const double MaxContiguousVadSpeechSec = 0.60;
+    public const double MinShortVocalisationSec = 0.05;
+    public const double ShortVocalisationConfidenceFactor = 0.75;
 
     public static IReadOnlyList<Cue> Detect(
         IReadOnlyList<SpeakerTurn> turns,
@@ -51,7 +54,7 @@ public static class ResponseLatencyDetector
         List<SpeakerTurn> ordered = CoalesceSameSpeakerTurns(turns);
 
         bool isSrtImport = SrtReader.IsSrtImport(transcript);
-        var pairs = new List<(SpeakerTurn Prompt, SpeakerTurn Answer, double GapSec, double GapStartSec, double GapEndSec)>();
+        var pairs = new List<(SpeakerTurn Prompt, SpeakerTurn Answer, double GapSec, double GapStartSec, double GapEndSec, bool HasShortVocalisation)>();
         for (int i = 1; i < ordered.Count; i++)
         {
             SpeakerTurn prev = ordered[i - 1];
@@ -88,12 +91,13 @@ public static class ResponseLatencyDetector
                     continue;
                 }
 
-                if (HasSpeechInGap(promptSeg.EndSec, answerSeg.StartSec, ordered, transcript, frames))
+                (bool srtReject, bool srtShortVoc) = InspectGapSpeech(promptSeg.EndSec, answerSeg.StartSec, ordered, transcript, frames);
+                if (srtReject)
                 {
                     continue;
                 }
 
-                pairs.Add((prev, curr, srtGap, promptSeg.EndSec, answerSeg.StartSec));
+                pairs.Add((prev, curr, srtGap, promptSeg.EndSec, answerSeg.StartSec, srtShortVoc));
                 continue;
             }
 
@@ -104,12 +108,13 @@ public static class ResponseLatencyDetector
                 continue;
             }
 
-            if (HasSpeechInGap(prev.EndSec, curr.StartSec, ordered, transcript, frames))
+            (bool reject, bool shortVoc) = InspectGapSpeech(prev.EndSec, curr.StartSec, ordered, transcript, frames);
+            if (reject)
             {
                 continue;
             }
 
-            pairs.Add((prev, curr, gap, prev.EndSec, curr.StartSec));
+            pairs.Add((prev, curr, gap, prev.EndSec, curr.StartSec, shortVoc));
         }
 
         if (pairs.Count == 0)
@@ -130,7 +135,7 @@ public static class ResponseLatencyDetector
 
         var cues = new List<Cue>();
         var measurements = new List<ResponseLatencyMeasurement>(pairs.Count);
-        foreach (var (prompt, answer, gap, gapStartSec, gapEndSec) in pairs)
+        foreach (var (prompt, answer, gap, gapStartSec, gapEndSec, hasShortVocalisation) in pairs)
         {
             bool qPunct = EndedWithQuestionMark(transcript, prompt);
             bool qF0 = HasRisingFinalF0(frames, prompt);
@@ -168,6 +173,11 @@ public static class ResponseLatencyDetector
                 confidence *= 0.5;
             }
 
+            if (hasShortVocalisation)
+            {
+                confidence *= ShortVocalisationConfidenceFactor;
+            }
+
             TranscriptSegment? answerSeg = FindBestSegment(transcript, answer.StartSec, answer.EndSec, subjectSpeaker);
             var metrics = new Dictionary<string, double>
             {
@@ -180,6 +190,11 @@ public static class ResponseLatencyDetector
             if (hasBaseline)
             {
                 metrics["baselineMedianSec"] = Math.Round(baselineMedian, 3);
+            }
+
+            if (hasShortVocalisation)
+            {
+                metrics["gapContainsShortVocalisation"] = 1.0;
             }
 
             string explanation = hasBaseline
@@ -386,7 +401,7 @@ public static class ResponseLatencyDetector
         return merged;
     }
 
-    private static bool HasSpeechInGap(
+    private static (bool Reject, bool HasShortVocalisation) InspectGapSpeech(
         double gapStartSec,
         double gapEndSec,
         IReadOnlyList<SpeakerTurn> turns,
@@ -395,7 +410,7 @@ public static class ResponseLatencyDetector
     {
         if (gapEndSec <= gapStartSec)
         {
-            return false;
+            return (false, false);
         }
 
         // 1. Any speaker turn overlapping the interior of the gap means someone is still speaking.
@@ -407,12 +422,12 @@ public static class ResponseLatencyDetector
             {
                 if (Math.Min(t.EndSec, turnHi) - Math.Max(t.StartSec, turnLo) > 0.0)
                 {
-                    return true;
+                    return (true, false);
                 }
             }
         }
 
-        // 2. Any transcript segment (from any speaker) covering more than 0.15 s inside the gap.
+        // 2. Any attributed transcript segment (from any speaker) covering more than 0.15 s inside the gap.
         double segLo = gapStartSec + 0.10;
         double segHi = gapEndSec - 0.10;
         if (segHi > segLo)
@@ -427,15 +442,20 @@ public static class ResponseLatencyDetector
                 double ov = Math.Min(seg.EndSec, segHi) - Math.Max(seg.StartSec, segLo);
                 if (ov > 0.15)
                 {
-                    return true;
+                    return (true, false);
                 }
             }
         }
 
-        // 3. VAD speech frames inside the gap interior (when acoustic frames are available).
+        // 3. VAD speech runs inside the gap interior: reject only on a contiguous run >= 0.6 s.
+        // Shorter runs may be filled pauses/vocalisations, which are part of the delay rather than an answer.
         if (frames.Count > 0 && segHi > segLo)
         {
-            int speechFrames = 0;
+            double maxRunSec = 0.0;
+            int runFrames = 0;
+            double runStart = 0.0;
+            double runEnd = 0.0;
+
             foreach (AcousticFrameSample f in frames)
             {
                 double mid = 0.5 * (f.StartSec + f.EndSec);
@@ -451,19 +471,47 @@ public static class ResponseLatencyDetector
 
                 if (f.IsSpeech)
                 {
-                    speechFrames++;
+                    if (runFrames == 0)
+                    {
+                        runStart = f.StartSec;
+                    }
+
+                    runEnd = f.EndSec;
+                    runFrames++;
+                }
+                else if (runFrames > 0)
+                {
+                    double runDur = Math.Max(runFrames * FrameFeatureExtractor.HopSec, runEnd - runStart);
+                    if (runDur > maxRunSec)
+                    {
+                        maxRunSec = runDur;
+                    }
+
+                    runFrames = 0;
                 }
             }
 
-            double speechSec = speechFrames * FrameFeatureExtractor.HopSec;
-            double interiorSec = segHi - segLo;
-            if (speechSec >= 0.25 || (interiorSec > 0.2 && (speechSec / interiorSec) >= 0.25))
+            if (runFrames > 0)
             {
-                return true;
+                double runDur = Math.Max(runFrames * FrameFeatureExtractor.HopSec, runEnd - runStart);
+                if (runDur > maxRunSec)
+                {
+                    maxRunSec = runDur;
+                }
+            }
+
+            if (maxRunSec >= MaxContiguousVadSpeechSec)
+            {
+                return (true, false);
+            }
+
+            if (maxRunSec >= MinShortVocalisationSec)
+            {
+                return (false, true);
             }
         }
 
-        return false;
+        return (false, false);
     }
 
     private static bool IsBetterBoundary(TranscriptSegment candidate, TranscriptSegment? current, bool pickLast)

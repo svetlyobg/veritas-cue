@@ -57,6 +57,34 @@ public static class SrtReader
     private static readonly Regex LeadingSpeakerLabelRegex = new(@"^([^:\r\n]{1,32}):\s+(.+)$", RegexOptions.Compiled);
     private static readonly Regex SpeakerIdRegex = new(@"^S(\d+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly char[] PunctuationChars = ['.', '!', '?', ',', ';', ':', '…'];
+    private static readonly HashSet<string> DisallowedHeadingPrefixes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Note",
+        "Notes",
+        "Important",
+        "Warning",
+        "Tip",
+        "Info",
+        "Speaker",
+        "Music",
+        "Sound",
+        "SFX",
+        "Audio",
+        "Caption",
+        "Title",
+        "Subtitle",
+        "Scene",
+        "Chapter",
+        "Важно",
+        "Забележка",
+        "Бележка",
+        "Внимание",
+        "Музика",
+        "Звук",
+        "Говорител",
+        "Заглавие",
+        "Сцена",
+    };
 
     public static async Task<Transcript> ReadFileAsync(
         string srtPath,
@@ -130,8 +158,7 @@ public static class SrtReader
             .Replace('\r', '\n');
 
         string[] blocks = Regex.Split(normalized, @"\n\s*\n");
-        var segments = new List<TranscriptSegment>();
-        bool hasSpeakerHints = false;
+        var rawCues = new List<(double StartSec, double EndSec, string CleanText)>();
 
         foreach (string rawBlock in blocks)
         {
@@ -171,8 +198,30 @@ public static class SrtReader
                 continue;
             }
 
+            rawCues.Add((startSec, endSec, cleanText));
+        }
+
+        // First pass: accept unknown prefixes only when they repeat consistently as speaker labels
+        // (>= 2 cues AND >= 10% of cues, <= 3 words, no digits, not a heading/bracketed tag).
+        HashSet<string> acceptedUnknownPrefixes = FindAcceptedUnknownSpeakerPrefixes(
+            rawCues, labelToId, knownIdsByUpper);
+
+        var segments = new List<TranscriptSegment>(rawCues.Count);
+        bool hasSpeakerHints = false;
+
+        foreach (var (startSec, endSec, initialText) in rawCues)
+        {
+            string cleanText = initialText;
             string? speakerId = null;
-            if (TryStripSpeakerPrefix(cleanText, labelToId, knownIdsByUpper, allocatedIds, speakerLabels, out string strippedText, out string resolvedSpeakerId))
+            if (TryStripSpeakerPrefix(
+                cleanText,
+                labelToId,
+                knownIdsByUpper,
+                acceptedUnknownPrefixes,
+                allocatedIds,
+                speakerLabels,
+                out string strippedText,
+                out string resolvedSpeakerId))
             {
                 cleanText = strippedText;
                 speakerId = resolvedSpeakerId;
@@ -209,10 +258,85 @@ public static class SrtReader
         return new SrtParseResult(transcript, speakerLabels, hasSpeakerHints);
     }
 
+    private static HashSet<string> FindAcceptedUnknownSpeakerPrefixes(
+        IReadOnlyList<(double StartSec, double EndSec, string CleanText)> rawCues,
+        Dictionary<string, string> labelToId,
+        Dictionary<string, string> knownIdsByUpper)
+    {
+        var accepted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (rawCues.Count < 2)
+        {
+            return accepted;
+        }
+
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, _, text) in rawCues)
+        {
+            Match m = LeadingSpeakerLabelRegex.Match(text);
+            if (!m.Success)
+            {
+                continue;
+            }
+
+            string candidate = m.Groups[1].Value.Trim();
+            string remainder = m.Groups[2].Value.Trim();
+            if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(remainder))
+            {
+                continue;
+            }
+
+            if (labelToId.ContainsKey(candidate) ||
+                knownIdsByUpper.ContainsKey(candidate) ||
+                SpeakerIdRegex.IsMatch(candidate))
+            {
+                continue;
+            }
+
+            if (!IsEligibleUnknownSpeakerPrefix(candidate))
+            {
+                continue;
+            }
+
+            counts[candidate] = counts.GetValueOrDefault(candidate) + 1;
+        }
+
+        foreach (KeyValuePair<string, int> kv in counts)
+        {
+            if (kv.Value >= 2 && (kv.Value * 10) >= rawCues.Count)
+            {
+                accepted.Add(kv.Key);
+            }
+        }
+
+        return accepted;
+    }
+
+    private static bool IsEligibleUnknownSpeakerPrefix(string candidate)
+    {
+        if (candidate.StartsWith('[') || candidate.EndsWith(']'))
+        {
+            return false;
+        }
+
+        if (DisallowedHeadingPrefixes.Contains(candidate))
+        {
+            return false;
+        }
+
+        if (candidate.Any(char.IsDigit))
+        {
+            return false;
+        }
+
+        string[] words = candidate.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return words.Length is >= 1 and <= 3;
+    }
+
     private static bool TryStripSpeakerPrefix(
         string text,
         Dictionary<string, string> labelToId,
         Dictionary<string, string> knownIdsByUpper,
+        HashSet<string> acceptedUnknownPrefixes,
         HashSet<string> allocatedIds,
         Dictionary<string, string?> speakerLabels,
         out string strippedText,
@@ -258,6 +382,11 @@ public static class SrtReader
             speakerId = canonicalId;
             strippedText = remainder;
             return true;
+        }
+
+        if (!acceptedUnknownPrefixes.Contains(candidate))
+        {
+            return false;
         }
 
         string newId = SpeakerEditApplier.AllocateNextSpeakerId(allocatedIds);
