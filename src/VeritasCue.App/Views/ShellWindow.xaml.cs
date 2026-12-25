@@ -28,6 +28,10 @@ public partial class ShellWindow : Window
         TimelineView.SpeakerTurnRightClicked += OnTimelineSpeakerTurnRightClicked;
         TimelineView.PanRequested += (delta, invert) => _viewModel.Timeline.PanByWheel(delta, invert);
         TimelineView.ZoomAtAnchorRequested += (factor, anchorFrac) => _viewModel.Timeline.ZoomAtAnchor(factor, anchorFrac);
+        TimelineView.SubjectRangeDragCompleted += async (isMark, startSec, endSec) =>
+        {
+            await _viewModel.CommitSubjectRangeDragAsync(isMark, startSec, endSec).ConfigureAwait(true);
+        };
         _viewModel.OpenSettingsRequested += OnOpenSettingsRequested;
         _viewModel.Transcript.PropertyChanged += OnTranscriptPropertyChanged;
     }

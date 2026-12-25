@@ -1,4 +1,5 @@
 using VeritasCue.Core.Abstractions;
+using VeritasCue.Core.Baseline;
 using VeritasCue.Core.Diarization;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Fusion;
@@ -79,6 +80,7 @@ public sealed class AnalysisPipeline
     public const string ImportedSrtTranscriptArtifact = "transcript.srt-import.json";
     public const string SpeakersArtifact = "speakers.json";
     public const string SpeakerEditsArtifact = "speaker-edits.json";
+    public const string SubjectRangesArtifact = "subject-ranges.json";
     public const string AttributedTranscriptArtifact = "transcript.attributed.json";
     public const string AcousticsArtifact = "acoustics.json";
     public const string VisionArtifact = "vision.json";
@@ -179,11 +181,15 @@ public sealed class AnalysisPipeline
             cancellationToken).ConfigureAwait(false);
 
         string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
+        AnalysisSettings effectiveSettings = await ResolveEffectiveSubjectRangesSettingsAsync(
+            ac.JobId,
+            settings,
+            cancellationToken).ConfigureAwait(false);
         string speakerEditsHash = await ComputeSpeakerEditsHashAsync(ac.JobId, cancellationToken).ConfigureAwait(false);
-        StageHashContext hashContext = BuildHashContext(settings, speakerEditsHash);
-        string visionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Vision, settings, hashContext);
-        string linguisticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, settings, hashContext);
-        string fusionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, settings, hashContext);
+        StageHashContext hashContext = BuildHashContext(effectiveSettings, speakerEditsHash);
+        string visionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Vision, effectiveSettings, hashContext);
+        string linguisticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Linguistics, effectiveSettings, hashContext);
+        string fusionHash = JobStore.ComputeStageSettingsHash(PipelineStage.Fusion, effectiveSettings, hashContext);
 
         var stages = new Dictionary<PipelineStage, StageRecord>();
         JobManifest? existing = await _jobStore.LoadManifestAsync(ac.JobId, cancellationToken).ConfigureAwait(false);
@@ -248,7 +254,7 @@ public sealed class AnalysisPipeline
                         vision = await _visionAnalyzer.AnalyzeAsync(
                             ac.Source.LocalPath,
                             ac.Acoustics.Baseline,
-                            settings,
+                            effectiveSettings,
                             visionProgress,
                             cancellationToken).ConfigureAwait(false);
 
@@ -366,7 +372,7 @@ public sealed class AnalysisPipeline
                     {
                         linguistics = await _linguisticAnalyzer.AnalyzeAsync(
                             ac.Transcript,
-                            settings,
+                            effectiveSettings,
                             ac.Diarization,
                             lingProgress,
                             cancellationToken).ConfigureAwait(false);
@@ -464,7 +470,7 @@ public sealed class AnalysisPipeline
                 report = _cueFusionService.Fuse(
                     ac.Source,
                     ac.Probe,
-                    settings,
+                    effectiveSettings,
                     ac.Transcript,
                     ac.Diarization,
                     ac.Acoustics,
@@ -544,9 +550,13 @@ public sealed class AnalysisPipeline
             cancellationToken).ConfigureAwait(false);
 
         string overallSettingsHash = JobStore.ComputeSettingsHash(settings);
+        AnalysisSettings effectiveSettings = await ResolveEffectiveSubjectRangesSettingsAsync(
+            dia.JobId,
+            settings,
+            cancellationToken).ConfigureAwait(false);
         string speakerEditsHash = await ComputeSpeakerEditsHashAsync(dia.JobId, cancellationToken).ConfigureAwait(false);
-        StageHashContext hashContext = BuildHashContext(settings, speakerEditsHash);
-        string acousticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, settings, hashContext);
+        StageHashContext hashContext = BuildHashContext(effectiveSettings, speakerEditsHash);
+        string acousticsHash = JobStore.ComputeStageSettingsHash(PipelineStage.Acoustics, effectiveSettings, hashContext);
 
         var stages = new Dictionary<PipelineStage, StageRecord>();
         JobManifest? existing = await _jobStore.LoadManifestAsync(dia.JobId, cancellationToken).ConfigureAwait(false);
@@ -589,7 +599,7 @@ public sealed class AnalysisPipeline
                 acoustics = await _acousticAnalyzer.AnalyzeAsync(
                     dia.Audio.RawWavPath,
                     dia.Transcript,
-                    settings,
+                    effectiveSettings,
                     dia.Diarization,
                     stageProgress,
                     cancellationToken).ConfigureAwait(false);
@@ -1243,6 +1253,43 @@ public sealed class AnalysisPipeline
     {
         ArgumentNullException.ThrowIfNull(log);
         return _jobStore.WriteArtifactAsync(jobId, SpeakerEditsArtifact, log, VeritasJson.Context.SpeakerEditLog, cancellationToken);
+    }
+
+    public async Task<SubjectRangeEditLog> LoadSubjectRangesAsync(string jobId, CancellationToken cancellationToken = default)
+    {
+        SubjectRangeEditLog? log = await _jobStore.ReadArtifactAsync(
+            jobId,
+            SubjectRangesArtifact,
+            VeritasJson.Context.SubjectRangeEditLog,
+            cancellationToken).ConfigureAwait(false);
+        return log ?? new SubjectRangeEditLog(VeritasJson.SchemaVersion, []);
+    }
+
+    public Task SaveSubjectRangesAsync(string jobId, SubjectRangeEditLog log, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        return _jobStore.WriteArtifactAsync(jobId, SubjectRangesArtifact, log, VeritasJson.Context.SubjectRangeEditLog, cancellationToken);
+    }
+
+    private async Task<AnalysisSettings> ResolveEffectiveSubjectRangesSettingsAsync(
+        string jobId,
+        AnalysisSettings settings,
+        CancellationToken cancellationToken)
+    {
+        if (settings.SubjectRanges is { Count: > 0 })
+        {
+            return settings with { SubjectRanges = SubjectRangeEditApplier.Normalize(settings.SubjectRanges) };
+        }
+
+        SubjectRangeEditLog? log = await _jobStore.ReadArtifactAsync(
+            jobId,
+            SubjectRangesArtifact,
+            VeritasJson.Context.SubjectRangeEditLog,
+            cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<TimeRange> ranges = SubjectRangeEditApplier.Apply(log?.Edits);
+        return ranges.Count > 0
+            ? settings with { SubjectRanges = ranges }
+            : settings with { SubjectRanges = null };
     }
 
     public Task<Transcript?> LoadBaseTranscriptAsync(string jobId, CancellationToken cancellationToken = default)

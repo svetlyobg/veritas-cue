@@ -19,6 +19,7 @@ namespace VeritasCue.Core.Serialization;
 [JsonSerializable(typeof(AnalysisSettings))]
 [JsonSerializable(typeof(PipelineProgress))]
 [JsonSerializable(typeof(SpeakerEditLog))]
+[JsonSerializable(typeof(SubjectRangeEditLog))]
 public sealed partial class VeritasJsonContext : JsonSerializerContext
 {
 }

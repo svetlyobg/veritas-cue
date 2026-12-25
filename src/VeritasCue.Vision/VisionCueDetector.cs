@@ -64,6 +64,26 @@ public static class VisionCueDetector
             notes.Add(UncertainSubjectFaceNote);
         }
 
+        if (settings.SubjectRanges is { Count: > 0 } manualRanges)
+        {
+            samples = samples
+                .Where(s => BaselineService.IsInRanges(s.TimeSec, manualRanges))
+                .ToList();
+            blinks = blinks
+                .Where(b => BaselineService.IsInRanges(0.5 * (b.StartSec + b.EndSec), manualRanges))
+                .ToList();
+            if (denseEarSamples is { Count: > 0 })
+            {
+                denseEarSamples = denseEarSamples
+                    .Where(s => BaselineService.IsInRanges(s.TimeSec, manualRanges))
+                    .ToList();
+            }
+
+            faceCoverage = samples.Count > 0
+                ? Math.Round(samples.Count(s => s.FaceFound) / (double)samples.Count, 3)
+                : 0.0;
+        }
+
         if (samples.Count == 0 || faceCoverage < MinFaceCoverageForCues)
         {
             flags.Add(QualityFlag.NoFace);

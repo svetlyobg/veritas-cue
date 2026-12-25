@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Microsoft.Extensions.Options;
 using VeritasCue.Core.Abstractions;
+using VeritasCue.Core.Baseline;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Models;
 using VeritasCue.Core.Serialization;
@@ -51,7 +52,12 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
 
         string provider = settings.Llm?.Provider ?? _options.Provider;
         string model = settings.Llm?.Model ?? _options.Model;
-        string? subjectSpeaker = ResolveSubjectSpeaker(settings, diarization);
+        IReadOnlyList<TimeRange>? manualSubjectRanges = settings.SubjectRanges is { Count: > 0 }
+            ? settings.SubjectRanges
+            : null;
+        string? subjectSpeaker = manualSubjectRanges is not null
+            ? null
+            : ResolveSubjectSpeaker(settings, diarization);
         IReadOnlyList<string> speakerList = ResolveSpeakerList(transcript, diarization, subjectSpeaker);
 
         if (!settings.EnableLlm || transcript.Segments.Count == 0)
@@ -75,6 +81,13 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
             {
                 _warnLog?.Invoke(health.Message);
                 IReadOnlyList<Cue> fallbackCues = LexiconPrefilter.DetectFallbackCues(transcript, subjectSpeaker);
+                if (manualSubjectRanges is not null)
+                {
+                    fallbackCues = fallbackCues
+                        .Where(c => BaselineService.IsInRanges(0.5 * (c.StartSec + c.EndSec), manualSubjectRanges))
+                        .ToList();
+                }
+
                 progress?.Report(1.0);
                 return new LinguisticAnalysis(
                     SchemaVersion: VeritasJson.SchemaVersion,
@@ -212,7 +225,10 @@ public sealed class LinguisticAnalyzer : ILinguisticAnalyzer
         progress?.Report(1.0);
 
         // Assign sequential lm0001.. IDs sorted by StartSec
-        List<Cue> orderedCues = allCues
+        IEnumerable<Cue> filteredCues = manualSubjectRanges is not null
+            ? allCues.Where(c => BaselineService.IsInRanges(0.5 * (c.StartSec + c.EndSec), manualSubjectRanges))
+            : allCues;
+        List<Cue> orderedCues = filteredCues
             .OrderBy(c => c.StartSec)
             .ThenBy(c => c.Category)
             .Select((c, idx) => c with { Id = string.Create(CultureInfo.InvariantCulture, $"lm{idx + 1:0000}") })

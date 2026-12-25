@@ -163,6 +163,7 @@ public sealed class JobStore
                     $"transcript={ctx.TranscriptHash ?? ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx)}",
                     $"edits={ctx.SpeakerEditsHash ?? "none"}",
                     $"subject={settings.SubjectSpeaker ?? "auto"}",
+                    $"ranges={FormatRanges(settings.SubjectRanges)}",
                     $"enabled={settings.EnableLlm}",
                     $"llm={FormatLlm(settings.Llm)}",
                     $"minConf={settings.Thresholds.LlmMinConfidence.ToString("R", CultureInfo.InvariantCulture)}",

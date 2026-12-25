@@ -531,6 +531,44 @@ public sealed class AcousticUnitTests
         }
     }
 
+    [Fact]
+    public void ResolveEffectiveSubjectRanges_ManualRangesOverrideDiarizationAndServeAsFallback()
+    {
+        var diarization = new DiarizationResult(
+            SchemaVersion: "1.0",
+            Enabled: true,
+            NumSpeakers: 2,
+            NumSpeakersWasGiven: false,
+            SubjectSpeaker: "S1",
+            Speakers:
+            [
+                new SpeakerInfo("S1", null, 20.0, 1, 140.0),
+                new SpeakerInfo("S2", null, 15.0, 1, 210.0),
+            ],
+            Turns:
+            [
+                new SpeakerTurn("S1", 0.0, 20.0),
+                new SpeakerTurn("S2", 25.0, 40.0),
+            ],
+            OverlapSec: 0.0,
+            Quality: [QualityFlag.Ok]);
+
+        // Without manual ranges -> falls back to diarization's subject turns
+        IReadOnlyList<TimeRange>? autoRanges = AcousticAnalyzer.ResolveEffectiveSubjectRanges(diarization, null);
+        autoRanges.Should().ContainSingle().Which.Should().Be(new TimeRange(0.0, 20.0));
+
+        // With manual ranges -> overrides diarization (even covering S2's turn)
+        IReadOnlyList<TimeRange> manual = [new TimeRange(25.0, 40.0)];
+        IReadOnlyList<TimeRange>? overrideRanges = AcousticAnalyzer.ResolveEffectiveSubjectRanges(diarization, manual);
+        overrideRanges.Should().ContainSingle().Which.Should().Be(new TimeRange(25.0, 40.0));
+
+        // With diarization disabled -> uses manual ranges as fallback
+        IReadOnlyList<TimeRange>? fallbackRanges = AcousticAnalyzer.ResolveEffectiveSubjectRanges(
+            diarization with { Enabled = false },
+            manual);
+        fallbackRanges.Should().ContainSingle().Which.Should().Be(new TimeRange(25.0, 40.0));
+    }
+
     private static AnalysisSettings CreateDefaultSettings() => new(
         LanguageMode: LanguageMode.AutoCodeSwitch,
         WhisperModel: "ggml-large-v3-turbo-q5_0.bin",

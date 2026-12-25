@@ -346,6 +346,20 @@
                          Margin="10,0,0,0" />
             </StackPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,2">
+              <Button Content="Undo range"
+                      Command="{Binding UndoSubjectRangeCommand}"
+                      Visibility="{Binding Timeline.CanUndoSubjectRange, Converter={StaticResource BoolToVis}}"
+                      Padding="6,1"
+                      FontSize="11"
+                      Margin="0,0,4,0"
+                      ToolTip="Undo last manual subject range edit" />
+              <Button Content="Clear ranges"
+                      Command="{Binding ClearSubjectRangesCommand}"
+                      Visibility="{Binding Timeline.HasSubjectRanges, Converter={StaticResource BoolToVis}}"
+                      Padding="6,1"
+                      FontSize="11"
+                      Margin="0,0,8,0"
+                      ToolTip="Clear all manual subject ranges and revert to diarization" />
               <TextBlock Text="{Binding Timeline.VisibleWindowText}" Foreground="#8D97AB" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
               <ToggleButton Content="Follow playhead"
                             IsChecked="{Binding Timeline.FollowPlayhead, Mode=TwoWay}"
@@ -378,7 +392,8 @@
                                       SpectrogramTiles="{Binding Timeline.SpectrogramTiles}"
                                       SpeakerColors="{Binding Timeline.SpeakerColors}"
                                       SpeakerLabels="{Binding Timeline.SpeakerLabels}"
-                                      SelectedCue="{Binding Timeline.SelectedCue, Mode=TwoWay}" />
+                                      SelectedCue="{Binding Timeline.SelectedCue, Mode=TwoWay}"
+                                      SubjectRanges="{Binding Timeline.SubjectRanges}" />
           </ScrollViewer>
         </DockPanel>
       </Border>

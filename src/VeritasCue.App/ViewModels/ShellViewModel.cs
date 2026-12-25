@@ -8,6 +8,7 @@ using VeritasCue.Acoustics;
 using VeritasCue.App.Converters;
 using VeritasCue.App.Services;
 using VeritasCue.Core.Abstractions;
+using VeritasCue.Core.Baseline;
 using VeritasCue.Core.Diarization;
 using VeritasCue.Core.Exceptions;
 using VeritasCue.Core.Models;
@@ -39,6 +40,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private string? _currentSubjectOverride;
     private string? _pendingImportedSrtPath;
     private List<SpeakerEdit> _speakerEdits = [];
+    private List<SubjectRangeEdit> _subjectRangeEdits = [];
 
     public PlayerViewModel Player { get; }
     public TimelineViewModel Timeline { get; }
@@ -242,6 +244,92 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         await UndoLastSpeakerEditAsync().ConfigureAwait(true);
     }
 
+    public async Task CommitSubjectRangeDragAsync(bool isMark, double startSec, double endSec)
+    {
+        if (IsRunning || _currentReport is null || string.IsNullOrWhiteSpace(_lastAnalyzedInput))
+        {
+            return;
+        }
+
+        double s = Math.Round(Math.Min(startSec, endSec), 3);
+        double e = Math.Round(Math.Max(startSec, endSec), 3);
+        if (e - s <= 0.05)
+        {
+            return;
+        }
+
+        _currentJobId ??= _pipeline.TryGetJobId(_lastAnalyzedInput);
+        var edit = new SubjectRangeEdit(
+            isMark ? SubjectRangeEditKind.Mark : SubjectRangeEditKind.Unmark,
+            DateTimeOffset.UtcNow,
+            StartSec: s,
+            EndSec: e);
+        _subjectRangeEdits.Add(edit);
+        await PersistSubjectRangesAsync().ConfigureAwait(true);
+
+        IReadOnlyList<TimeRange> effective = SubjectRangeEditApplier.Apply(_subjectRangeEdits);
+        Timeline.SubjectRanges = effective;
+        Timeline.CanUndoSubjectRange = _subjectRangeEdits.Count > 0;
+
+        string action = isMark ? "Marked" : "Unmarked";
+        await RunPipelineCoreAsync(_lastAnalyzedInput, subjectOverride: _currentSubjectOverride).ConfigureAwait(true);
+        if (ErrorMessage is null)
+        {
+            StatusText = FormattableString.Invariant(
+                $"{action} subject range [{SecondsToTimestampConverter.Format(s)}–{SecondsToTimestampConverter.Format(e)}] ({effective.Count} active range(s)).");
+        }
+    }
+
+    [RelayCommand]
+    public async Task UndoSubjectRangeAsync()
+    {
+        if (IsRunning || _subjectRangeEdits.Count == 0 || string.IsNullOrWhiteSpace(_lastAnalyzedInput))
+        {
+            return;
+        }
+
+        SubjectRangeEdit removed = _subjectRangeEdits[^1];
+        _subjectRangeEdits.RemoveAt(_subjectRangeEdits.Count - 1);
+        await PersistSubjectRangesAsync().ConfigureAwait(true);
+
+        IReadOnlyList<TimeRange> effective = SubjectRangeEditApplier.Apply(_subjectRangeEdits);
+        Timeline.SubjectRanges = effective;
+        Timeline.CanUndoSubjectRange = _subjectRangeEdits.Count > 0;
+
+        await RunPipelineCoreAsync(_lastAnalyzedInput, subjectOverride: _currentSubjectOverride).ConfigureAwait(true);
+        if (ErrorMessage is null)
+        {
+            StatusText = $"Undid subject range {removed.Kind} edit ({effective.Count} active range(s)).";
+        }
+    }
+
+    [RelayCommand]
+    public async Task ClearSubjectRangesAsync()
+    {
+        if (IsRunning || _currentReport is null || string.IsNullOrWhiteSpace(_lastAnalyzedInput))
+        {
+            return;
+        }
+
+        if (SubjectRangeEditApplier.Apply(_subjectRangeEdits).Count == 0)
+        {
+            return;
+        }
+
+        _currentJobId ??= _pipeline.TryGetJobId(_lastAnalyzedInput);
+        _subjectRangeEdits.Add(new SubjectRangeEdit(SubjectRangeEditKind.Clear, DateTimeOffset.UtcNow));
+        await PersistSubjectRangesAsync().ConfigureAwait(true);
+
+        Timeline.SubjectRanges = [];
+        Timeline.CanUndoSubjectRange = _subjectRangeEdits.Count > 0;
+
+        await RunPipelineCoreAsync(_lastAnalyzedInput, subjectOverride: _currentSubjectOverride).ConfigureAwait(true);
+        if (ErrorMessage is null)
+        {
+            StatusText = "Cleared manual subject ranges; reverted to diarization.";
+        }
+    }
+
     [RelayCommand]
     private void BrowseInput()
     {
@@ -327,6 +415,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             InputPath = report.Source.OriginalInput;
 
             await LoadSpeakerEditsForCurrentJobAsync().ConfigureAwait(true);
+            await LoadSubjectRangesForCurrentJobAsync().ConfigureAwait(true);
             LoadReport(report);
             StatusText = $"Opened report: {Path.GetFileName(path)} ({report.Cues.Count} cues).";
         }
@@ -755,6 +844,33 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Speakers.CanUndo = _speakerEdits.Count > 0;
     }
 
+    private async Task LoadSubjectRangesForCurrentJobAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_currentJobId))
+        {
+            _subjectRangeEdits = [];
+            Timeline.SubjectRanges = [];
+            Timeline.CanUndoSubjectRange = false;
+            return;
+        }
+
+        SubjectRangeEditLog log = await _pipeline.LoadSubjectRangesAsync(_currentJobId).ConfigureAwait(true);
+        _subjectRangeEdits = log.Edits.ToList();
+        Timeline.SubjectRanges = SubjectRangeEditApplier.Apply(_subjectRangeEdits);
+        Timeline.CanUndoSubjectRange = _subjectRangeEdits.Count > 0;
+    }
+
+    private async Task PersistSubjectRangesAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_currentJobId))
+        {
+            return;
+        }
+
+        var log = new SubjectRangeEditLog(VeritasJson.SchemaVersion, _subjectRangeEdits);
+        await _pipeline.SaveSubjectRangesAsync(_currentJobId, log).ConfigureAwait(true);
+    }
+
     private async Task PersistSpeakerEditsAsync()
     {
         if (string.IsNullOrWhiteSpace(_currentJobId))
@@ -830,11 +946,20 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             }
         }
 
+        string? targetJobId = _pipeline.TryGetJobId(input);
+        if (!string.Equals(targetJobId, _currentJobId, StringComparison.Ordinal))
+        {
+            _currentJobId = targetJobId;
+            await LoadSubjectRangesForCurrentJobAsync().ConfigureAwait(true);
+        }
+
+        IReadOnlyList<TimeRange> manualSubjectRanges = SubjectRangeEditApplier.Apply(_subjectRangeEdits);
         AnalysisSettings settings = _appSettings.ToAnalysisSettings(subjectOverride) with
         {
             EnableLlm = enableLlmForJob,
             Llm = enableLlmForJob ? _liveLlmOptions.ToSnapshot() : null,
             ImportedSrtPath = importedSrtPath,
+            SubjectRanges = manualSubjectRanges.Count > 0 ? manualSubjectRanges : null,
         };
 
         _jobCts?.Dispose();
@@ -875,6 +1000,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             _lastAnalyzedInput = input;
             _currentJobId = result.JobId;
             await LoadSpeakerEditsForCurrentJobAsync().ConfigureAwait(true);
+            await LoadSubjectRangesForCurrentJobAsync().ConfigureAwait(true);
             LoadReport(result.Report);
             ProgressPercent = 100.0;
             StatusText = FormattableString.Invariant(

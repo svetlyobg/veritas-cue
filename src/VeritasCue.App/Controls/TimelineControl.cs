@@ -23,6 +23,7 @@ public sealed class TimelineControl : FrameworkElement
 {
     private const double LabelColumnWidth = 112.0;
     private const double RulerHeight = 20.0;
+    private const double SubjectLaneHeight = 20.0;
     private const double SpeakerTrackHeight = 24.0;
     private const double WaveformTrackHeight = 36.0;
     private const double SpectrogramTrackHeight = 52.0;
@@ -30,6 +31,8 @@ public sealed class TimelineControl : FrameworkElement
     private const double CueLaneHeight = 22.0;
     private const double LaneGap = 3.0;
     private const double MinVisibleWindowSec = 5.0;
+    private const double MinSubjectDragPx = 4.0;
+    private const double MinSubjectRangeSec = 0.25;
     private const int MaxCachedTiles = 8;
     private const int WmMouseHWheel = 0x020E;
 
@@ -50,6 +53,12 @@ public sealed class TimelineControl : FrameworkElement
     private IReadOnlyList<TimeRange> _cachedOverlaps = [];
     private IReadOnlyList<SpeakerTurn>? _cachedOverlapSource;
     private HwndSource? _hwndSource;
+    private Rect _subjectLaneRect;
+    private bool _isDraggingSubjectRange;
+    private bool _dragIsMark;
+    private double _dragStartX;
+    private double _dragStartSec;
+    private double _dragCurrentSec;
 
     public static readonly DependencyProperty DurationSecProperty = DependencyProperty.Register(
         nameof(DurationSec), typeof(double), typeof(TimelineControl),
@@ -123,11 +132,16 @@ public sealed class TimelineControl : FrameworkElement
         nameof(SelectedCue), typeof(Cue), typeof(TimelineControl),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.BindsTwoWayByDefault));
 
+    public static readonly DependencyProperty SubjectRangesProperty = DependencyProperty.Register(
+        nameof(SubjectRanges), typeof(IReadOnlyList<TimeRange>), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
     public event Action<double>? SeekRequested;
     public event Action<Cue>? CueSelected;
     public event Action<SpeakerTurn, Point>? SpeakerTurnRightClicked;
     public event Action<int, bool>? PanRequested;
     public event Action<double, double>? ZoomAtAnchorRequested;
+    public event Action<bool, double, double>? SubjectRangeDragCompleted;
 
     public TimelineControl()
     {
@@ -199,6 +213,7 @@ public sealed class TimelineControl : FrameworkElement
     public IReadOnlyDictionary<string, string>? SpeakerColors { get => (IReadOnlyDictionary<string, string>?)GetValue(SpeakerColorsProperty); set => SetValue(SpeakerColorsProperty, value); }
     public IReadOnlyDictionary<string, string?>? SpeakerLabels { get => (IReadOnlyDictionary<string, string?>?)GetValue(SpeakerLabelsProperty); set => SetValue(SpeakerLabelsProperty, value); }
     public Cue? SelectedCue { get => (Cue?)GetValue(SelectedCueProperty); set => SetValue(SelectedCueProperty, value); }
+    public IReadOnlyList<TimeRange>? SubjectRanges { get => (IReadOnlyList<TimeRange>?)GetValue(SubjectRangesProperty); set => SetValue(SubjectRangesProperty, value); }
 
     private double MaxZoom => DurationSec > MinVisibleWindowSec
         ? Math.Max(1.0, DurationSec / MinVisibleWindowSec)
@@ -213,6 +228,7 @@ public sealed class TimelineControl : FrameworkElement
         bool hasVision = ShowVisionTracks && VisionSamples is { Count: > 0 };
 
         double height = RulerHeight + 4.0 +
+                        (SubjectLaneHeight + LaneGap) +
                         (speakerTrackCount * (SpeakerTrackHeight + LaneGap)) +
                         (hasWaveform ? WaveformTrackHeight + LaneGap : 0.0) +
                         (hasSpec ? SpectrogramTrackHeight + LaneGap : 0.0) +
@@ -276,6 +292,97 @@ public sealed class TimelineControl : FrameworkElement
         }
 
         double y = RulerHeight + 3.0;
+
+        // 1b. Dedicated Manual Subject Range lane (M9.1 — drag to mark, Alt+drag or right-drag to unmark)
+        bool hasManualRanges = SubjectRanges is { Count: > 0 };
+        _subjectLaneRect = new Rect(LabelColumnWidth, y, trackWidth, SubjectLaneHeight);
+        if (hasManualRanges)
+        {
+            dc.DrawRectangle(GetBrush("#1B2E24"), null, new Rect(0, y, LabelColumnWidth, SubjectLaneHeight));
+        }
+
+        DrawLaneLabel(
+            dc,
+            hasManualRanges ? "Subject (manual)" : "Subject",
+            y,
+            SubjectLaneHeight,
+            hasManualRanges ? BoldTypeface : UiTypeface,
+            hasManualRanges ? GetBrush("#69DB7C") : GetBrush("#9AA4B8"),
+            dpi);
+
+        dc.DrawRectangle(
+            GetBrush(hasManualRanges ? "#16231C" : "#181C24"),
+            null,
+            _subjectLaneRect);
+
+        if (hasManualRanges)
+        {
+            Brush rangeFill = GetBrush("#40C057", 0.45);
+            Pen rangeBorder = new(GetBrush("#69DB7C", 0.9), 1.0);
+            rangeBorder.Freeze();
+
+            foreach (TimeRange r in SubjectRanges!)
+            {
+                if (r.EndSec < viewStart || r.StartSec > viewEnd)
+                {
+                    continue;
+                }
+
+                double rx1 = Math.Max(LabelColumnWidth, TimeToX(r.StartSec));
+                double rx2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(r.EndSec));
+                if (rx2 - rx1 < 2.0)
+                {
+                    rx2 = Math.Min(LabelColumnWidth + trackWidth, rx1 + 2.0);
+                }
+
+                dc.DrawRoundedRectangle(
+                    rangeFill,
+                    rangeBorder,
+                    new Rect(rx1, y + 2, rx2 - rx1, SubjectLaneHeight - 4),
+                    2.0,
+                    2.0);
+            }
+        }
+        else if (!_isDraggingSubjectRange && DurationSec > 0)
+        {
+            var hintFt = new FormattedText(
+                "Drag to mark subject range · Alt+drag or right-drag to unmark",
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                UiTypeface,
+                9.5,
+                GetBrush("#626D82"),
+                dpi)
+            {
+                MaxTextWidth = Math.Max(10.0, trackWidth - 12.0),
+                MaxLineCount = 1,
+                Trimming = TextTrimming.CharacterEllipsis,
+            };
+            dc.DrawText(hintFt, new Point(LabelColumnWidth + 6, y + ((SubjectLaneHeight - hintFt.Height) * 0.5)));
+        }
+
+        if (_isDraggingSubjectRange && DurationSec > 0)
+        {
+            double dStart = Math.Min(_dragStartSec, _dragCurrentSec);
+            double dEnd = Math.Max(_dragStartSec, _dragCurrentSec);
+            double dx1 = Math.Max(LabelColumnWidth, TimeToX(dStart));
+            double dx2 = Math.Min(LabelColumnWidth + trackWidth, TimeToX(dEnd));
+            if (dx2 - dx1 >= 1.0)
+            {
+                string previewHex = _dragIsMark ? "#40C057" : "#F94144";
+                Brush previewFill = GetBrush(previewHex, 0.45);
+                Pen previewPen = new(GetBrush(previewHex, 0.95), 1.2);
+                previewPen.Freeze();
+                dc.DrawRoundedRectangle(
+                    previewFill,
+                    previewPen,
+                    new Rect(dx1, y + 1, dx2 - dx1, SubjectLaneHeight - 2),
+                    2.0,
+                    2.0);
+            }
+        }
+
+        y += SubjectLaneHeight + LaneGap;
 
         // 2. Per-speaker tracks with word blocks & overlap hatching
         List<string> speakerIds = GetOrderedSpeakerIds();
@@ -777,6 +884,19 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
+        if (_subjectLaneRect.Contains(pos))
+        {
+            _isDraggingSubjectRange = true;
+            _dragIsMark = !Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
+            _dragStartX = pos.X;
+            _dragStartSec = XToTime(pos.X);
+            _dragCurrentSec = _dragStartSec;
+            CaptureMouse();
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+
         foreach (var (rect, cue) in _hitRects)
         {
             if (rect.Contains(pos))
@@ -791,9 +911,43 @@ public sealed class TimelineControl : FrameworkElement
         SeekRequested?.Invoke(XToTime(pos.X));
     }
 
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        if (_isDraggingSubjectRange)
+        {
+            FinishSubjectRangeDrag(e.GetPosition(this), allowClickSeek: true);
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        Point pos = e.GetPosition(this);
+        if (DurationSec > 0 && _subjectLaneRect.Contains(pos))
+        {
+            _isDraggingSubjectRange = true;
+            _dragIsMark = false;
+            _dragStartX = pos.X;
+            _dragStartSec = XToTime(pos.X);
+            _dragCurrentSec = _dragStartSec;
+            CaptureMouse();
+            InvalidateVisual();
+            e.Handled = true;
+        }
+    }
+
     protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseRightButtonUp(e);
+        if (_isDraggingSubjectRange)
+        {
+            FinishSubjectRangeDrag(e.GetPosition(this), allowClickSeek: false);
+            e.Handled = true;
+            return;
+        }
+
         Point pos = e.GetPosition(this);
         for (int i = _turnHitRects.Count - 1; i >= 0; i--)
         {
@@ -807,10 +961,76 @@ public sealed class TimelineControl : FrameworkElement
         }
     }
 
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (_isDraggingSubjectRange)
+        {
+            _isDraggingSubjectRange = false;
+            InvalidateVisual();
+        }
+    }
+
+    private void FinishSubjectRangeDrag(Point endPos, bool allowClickSeek)
+    {
+        bool isMark = _dragIsMark;
+        double startX = _dragStartX;
+        double startSec = _dragStartSec;
+        double endSec = XToTime(endPos.X);
+        _isDraggingSubjectRange = false;
+        if (IsMouseCaptured)
+        {
+            ReleaseMouseCapture();
+        }
+
+        InvalidateVisual();
+
+        if (Math.Abs(endPos.X - startX) < MinSubjectDragPx)
+        {
+            if (allowClickSeek)
+            {
+                SeekRequested?.Invoke(startSec);
+            }
+
+            return;
+        }
+
+        double rangeStart = Math.Round(Math.Min(startSec, endSec), 3);
+        double rangeEnd = Math.Round(Math.Max(startSec, endSec), 3);
+        if (rangeEnd - rangeStart >= MinSubjectRangeSec)
+        {
+            SubjectRangeDragCompleted?.Invoke(isMark, rangeStart, rangeEnd);
+        }
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         Point pos = e.GetPosition(this);
+
+        if (_isDraggingSubjectRange)
+        {
+            _dragCurrentSec = XToTime(pos.X);
+            double s = Math.Min(_dragStartSec, _dragCurrentSec);
+            double end = Math.Max(_dragStartSec, _dragCurrentSec);
+            string action = _dragIsMark ? "Mark subject" : "Unmark subject";
+            _hoverTip.Content = FormattableString.Invariant(
+                $"{action}: [{SecondsToTimestampConverter.Format(s)}–{SecondsToTimestampConverter.Format(end)}] ({end - s:0.0} s)");
+            _hoverTip.Visibility = Visibility.Visible;
+            _hoverTip.IsOpen = true;
+            Cursor = Cursors.SizeWE;
+            InvalidateVisual();
+            return;
+        }
+
+        if (DurationSec > 0 && _subjectLaneRect.Contains(pos))
+        {
+            _hoverTip.Content = "Subject lane: drag to mark manual subject range · Alt+drag or right-drag to unmark";
+            _hoverTip.Visibility = Visibility.Visible;
+            _hoverTip.IsOpen = true;
+            Cursor = Cursors.Cross;
+            return;
+        }
         foreach (var (rect, cue) in _hitRects)
         {
             if (rect.Contains(pos))

@@ -31,6 +31,15 @@ public sealed partial class TimelineViewModel : ObservableObject
     [ObservableProperty] private IReadOnlyDictionary<string, string> _speakerColors = new Dictionary<string, string>();
     [ObservableProperty] private IReadOnlyDictionary<string, string?> _speakerLabels = new Dictionary<string, string?>();
     [ObservableProperty] private Cue? _selectedCue;
+    [ObservableProperty] private IReadOnlyList<TimeRange> _subjectRanges = [];
+    [ObservableProperty] private bool _canUndoSubjectRange;
+
+    public bool HasSubjectRanges => SubjectRanges.Count > 0;
+
+    partial void OnSubjectRangesChanged(IReadOnlyList<TimeRange> value)
+    {
+        OnPropertyChanged(nameof(HasSubjectRanges));
+    }
 
     public double MaxZoom => DurationSec > MinVisibleWindowSec
         ? Math.Max(1.0, DurationSec / MinVisibleWindowSec)
@@ -250,6 +259,7 @@ public sealed partial class TimelineViewModel : ObservableObject
             .ToDictionary(s => s.Id, s => s.Label, StringComparer.Ordinal)
             ?? new Dictionary<string, string?>(StringComparer.Ordinal);
         SelectedCue = report.Cues.Count > 0 ? report.Cues[0] : null;
+        SubjectRanges = report.Settings.SubjectRanges ?? [];
     }
 
     public void SetAudioVisuals(WaveformData? waveform, IReadOnlyList<SpectrogramTileInfo> spectrogramTiles)

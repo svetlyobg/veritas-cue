@@ -59,7 +59,8 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
                 IsSpeech: vad.IsSpeech[i]);
         }
 
-        string? subjectSpeaker = diarization is { Enabled: true } && !string.IsNullOrWhiteSpace(diarization.SubjectSpeaker)
+        bool hasManualSubjectRanges = settings.SubjectRanges is { Count: > 0 };
+        string? subjectSpeaker = !hasManualSubjectRanges && diarization is { Enabled: true } && !string.IsNullOrWhiteSpace(diarization.SubjectSpeaker)
             ? diarization.SubjectSpeaker
             : null;
         IReadOnlyList<TimeRange>? effectiveSubjectRanges = ResolveEffectiveSubjectRanges(diarization, settings.SubjectRanges);
@@ -151,9 +152,15 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
         DiarizationResult? diarization,
         IReadOnlyList<TimeRange>? manualSubjectRanges)
     {
+        // Manual SubjectRanges act as an explicit override/fallback for diarization (SPEC §0 D9, M9.1).
+        if (manualSubjectRanges is { Count: > 0 })
+        {
+            return SubjectRangeEditApplier.Normalize(manualSubjectRanges);
+        }
+
         if (diarization is not { Enabled: true } || string.IsNullOrWhiteSpace(diarization.SubjectSpeaker))
         {
-            return manualSubjectRanges;
+            return null;
         }
 
         List<TimeRange> subjectTurns = diarization.Turns
@@ -161,14 +168,7 @@ public sealed class AcousticAnalyzer : IAcousticAnalyzer
             .Select(t => new TimeRange(t.StartSec, t.EndSec))
             .ToList();
 
-        if (subjectTurns.Count == 0)
-        {
-            return manualSubjectRanges;
-        }
-
-        return manualSubjectRanges is { Count: > 0 }
-            ? BaselineService.IntersectRanges(subjectTurns, manualSubjectRanges)
-            : subjectTurns;
+        return subjectTurns.Count > 0 ? subjectTurns : null;
     }
 
     private static AcousticAnalysis AnalyzeCore(
