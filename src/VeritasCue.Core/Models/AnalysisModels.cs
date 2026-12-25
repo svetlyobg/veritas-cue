@@ -74,6 +74,13 @@ public sealed record VisionSample(
     double? HeadMotionDeg = null,
     int FaceCount = 0);
 
+public sealed record FaceSpeakerLink(
+    string TrackId,
+    string SpeakerId,
+    double Correlation,
+    int SampleCount,
+    double VisibleSec);
+
 public sealed record VisionAnalysis(
     string SchemaVersion,
     double SampleFps,
@@ -84,7 +91,9 @@ public sealed record VisionAnalysis(
     double? BaselineBlinksPerMinute = null,
     double? BaselineHeadMotionDegPerSec = null,
     IReadOnlyList<string>? QualityNotes = null,
-    double? BlinkSampleFps = null);
+    double? BlinkSampleFps = null,
+    int FaceTrackCount = 0,
+    IReadOnlyList<FaceSpeakerLink>? FaceSpeakerLinks = null);
 
 public sealed record Evidence(
     string? SegmentId,

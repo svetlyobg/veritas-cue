@@ -819,15 +819,21 @@ public static class Program
             Description = "One or more video files to benchmark with VeritasCue.Vision.",
             Arity = ArgumentArity.OneOrMore,
         };
+        var linkSpeakersOpt = new Option<bool>("--link-speakers")
+        {
+            Description = "Run diarization first and link face tracks to speakers via lip motion.",
+        };
 
         var cmd = new Command("vision-bench", "Run VisionAnalyzer benchmark on video file(s) and print aggregate metrics.")
         {
             filesArg,
+            linkSpeakersOpt,
         };
 
         cmd.SetAction(async (parseResult, cancellationToken) =>
         {
             string[] files = parseResult.GetValue(filesArg) ?? [];
+            bool linkSpeakers = parseResult.GetValue(linkSpeakersOpt);
             var analyzer = services.GetRequiredService<IVisionAnalyzer>() as VisionAnalyzer
                 ?? throw new InvalidOperationException("VisionAnalyzer is not registered.");
             var settings = new AnalysisSettings(
@@ -849,12 +855,63 @@ public static class Program
                     return ExitInputError;
                 }
 
+                IReadOnlyList<SpeakerTurn>? speakerTurns = null;
+                string? subjectSpeaker = null;
+                if (linkSpeakers)
+                {
+                    var probe = services.GetRequiredService<IMediaProbe>();
+                    var extractor = services.GetRequiredService<IAudioExtractor>();
+                    var diarizer = services.GetRequiredService<ISpeakerDiarizer>();
+                    string tempDir = Path.Combine(Path.GetTempPath(), "vcue-vbench-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(tempDir);
+                    try
+                    {
+                        MediaProbe probed = await probe.ProbeAsync(file, cancellationToken).ConfigureAwait(false);
+                        ExtractedAudio extracted = await extractor.ExtractAsync(
+                            file,
+                            tempDir,
+                            probed.DurationSec,
+                            denoise: false,
+                            audioStreamIndex: 0,
+                            progress: null,
+                            cancellationToken).ConfigureAwait(false);
+                        var emptyTranscript = new Transcript(
+                            VeritasJson.SchemaVersion,
+                            LanguageCode.Unknown,
+                            new Dictionary<LanguageCode, double>(),
+                            false,
+                            "bench",
+                            []);
+                        DiarizationOutcome diarOutcome = await diarizer.DiarizeAsync(
+                            extracted.RawWavPath,
+                            emptyTranscript,
+                            settings,
+                            progress: null,
+                            cancellationToken: cancellationToken).ConfigureAwait(false);
+                        speakerTurns = diarOutcome.Diarization.Turns;
+                        subjectSpeaker = diarOutcome.Diarization.SubjectSpeaker;
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            Directory.Delete(tempDir, recursive: true);
+                        }
+                        catch
+                        {
+                            // Best-effort temp cleanup.
+                        }
+                    }
+                }
+
                 VisionBenchmarkResult r = await analyzer.AnalyzeWithBenchmarkAsync(
                     file,
                     acousticBaseline: null,
                     settings,
                     progress: null,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken: cancellationToken,
+                    speakerTurns: speakerTurns,
+                    subjectSpeaker: subjectSpeaker).ConfigureAwait(false);
 
                 string boxStr = r.MedianFaceWidthPx.HasValue && r.MedianFaceHeightPx.HasValue
                     ? FormattableString.Invariant($"{r.MedianFaceWidthPx:0.0}x{r.MedianFaceHeightPx:0.0} px")
@@ -894,6 +951,20 @@ public static class Program
                 Console.WriteLine($"  EAR: {earStr} | Threshold: {thrStr}");
                 Console.WriteLine($"  QualityFlags: [{flagsStr}]");
                 Console.WriteLine($"  QualityNotes: {notesStr}");
+                if (linkSpeakers)
+                {
+                    int linkedCount = r.FaceSpeakerLinks?.Count ?? 0;
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"  FaceSpeakerLinking: tracks={r.FaceTrackCount} linked={linkedCount} subjectSpeaker={subjectSpeaker ?? "none"}"));
+                    if (r.FaceSpeakerLinks is { Count: > 0 })
+                    {
+                        foreach (FaceSpeakerLink link in r.FaceSpeakerLinks)
+                        {
+                            Console.WriteLine(FormattableString.Invariant(
+                                $"    Link: {link.TrackId} -> {link.SpeakerId} | r={link.Correlation:0.0000} | samples={link.SampleCount} | visible={link.VisibleSec:0.0}s"));
+                        }
+                    }
+                }
             }
 
             return ExitOk;

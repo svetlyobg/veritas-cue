@@ -80,7 +80,9 @@ public interface IVisionAnalyzer
         BaselineStats? acousticBaseline,
         AnalysisSettings settings,
         IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<SpeakerTurn>? speakerTurns = null,
+        string? subjectSpeaker = null);
 }
 
 public interface ILinguisticAnalyzer

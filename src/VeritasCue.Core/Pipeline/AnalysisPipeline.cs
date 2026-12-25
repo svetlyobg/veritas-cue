@@ -251,12 +251,27 @@ public sealed class AnalysisPipeline
                     var visionProgress = CreateStageProgress(progress, PipelineStage.Vision, 6, stageCount, "Analyzing facial cues...");
                     try
                     {
+                        IReadOnlyList<SpeakerTurn>? effectiveTurns = ac.Diarization?.Turns;
+                        if (ac.Transcript.Segments.Any(s => !string.IsNullOrWhiteSpace(s.Speaker)))
+                        {
+                            effectiveTurns = ac.Transcript.Segments
+                                .Where(s => !string.IsNullOrWhiteSpace(s.Speaker) && s.EndSec > s.StartSec)
+                                .Select(s => new SpeakerTurn(s.Speaker!, s.StartSec, s.EndSec))
+                                .ToList();
+                        }
+
+                        string? effectiveSubjectSpeaker = !string.IsNullOrWhiteSpace(effectiveSettings.SubjectSpeaker)
+                            ? effectiveSettings.SubjectSpeaker
+                            : ac.Diarization?.SubjectSpeaker;
+
                         vision = await _visionAnalyzer.AnalyzeAsync(
                             ac.Source.LocalPath,
                             ac.Acoustics.Baseline,
                             effectiveSettings,
                             visionProgress,
-                            cancellationToken).ConfigureAwait(false);
+                            cancellationToken,
+                            effectiveTurns,
+                            effectiveSubjectSpeaker).ConfigureAwait(false);
 
                         await _jobStore.WriteArtifactAsync(
                             ac.JobId,

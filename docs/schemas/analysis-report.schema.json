@@ -1077,6 +1077,44 @@
             "null"
           ],
           "default": null
+        },
+        "faceTrackCount": {
+          "type": "integer",
+          "default": 0
+        },
+        "faceSpeakerLinks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "trackId": {
+                "type": "string"
+              },
+              "speakerId": {
+                "type": "string"
+              },
+              "correlation": {
+                "type": "number"
+              },
+              "sampleCount": {
+                "type": "integer"
+              },
+              "visibleSec": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "trackId",
+              "speakerId",
+              "correlation",
+              "sampleCount",
+              "visibleSec"
+            ]
+          },
+          "default": null
         }
       },
       "required": [

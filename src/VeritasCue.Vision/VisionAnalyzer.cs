@@ -37,7 +37,9 @@ public sealed record VisionBenchmarkResult(
     double FaceVisibleSec,
     double? BlinksPerMin,
     double ElapsedSec,
-    double Rtf);
+    double Rtf,
+    int FaceTrackCount = 0,
+    IReadOnlyList<FaceSpeakerLink>? FaceSpeakerLinks = null);
 
 /// <summary>
 /// Orchestrates video frame sampling, YuNet face detection, FacemarkLBF 68-point landmarks,
@@ -60,13 +62,15 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
         BaselineStats? acousticBaseline,
         AnalysisSettings settings,
         IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<SpeakerTurn>? speakerTurns = null,
+        string? subjectSpeaker = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(videoPath);
         ArgumentNullException.ThrowIfNull(settings);
 
         return Task.Run(
-            () => AnalyzeCore(videoPath, acousticBaseline, settings, progress, cancellationToken).Analysis,
+            () => AnalyzeCore(videoPath, acousticBaseline, settings, progress, cancellationToken, speakerTurns, subjectSpeaker).Analysis,
             cancellationToken);
     }
 
@@ -75,13 +79,15 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
         BaselineStats? acousticBaseline,
         AnalysisSettings settings,
         IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<SpeakerTurn>? speakerTurns = null,
+        string? subjectSpeaker = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(videoPath);
         ArgumentNullException.ThrowIfNull(settings);
 
         return Task.Run(
-            () => AnalyzeCore(videoPath, acousticBaseline, settings, progress, cancellationToken),
+            () => AnalyzeCore(videoPath, acousticBaseline, settings, progress, cancellationToken, speakerTurns, subjectSpeaker),
             cancellationToken);
     }
 
@@ -90,7 +96,9 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
         BaselineStats? acousticBaseline,
         AnalysisSettings settings,
         IProgress<double>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<SpeakerTurn>? speakerTurns,
+        string? subjectSpeaker)
     {
         var sw = Stopwatch.StartNew();
         string yunetPath = _toolLocator.FindModel(_options.FaceDetectorModel);
@@ -104,9 +112,12 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             _options.MinFaceSizePx);
         using var landmarkDetector = new LandmarkDetector(lbfPath);
         var tracker = new SubjectFaceTracker();
+        bool enableMultiFaceTracking = speakerTurns is { Count: > 0 };
+        var multiTracker = enableMultiFaceTracking ? new MultiFaceTracker() : null;
         var sampler = new FrameSampler();
 
         var rawSamples = new List<VisionSample>();
+        var frameMeta = new List<(double TimeSec, int FaceCount)>();
         var denseEarSeries = new List<(double TimeSec, double? Ear)>();
         var detectionScores = new List<double>();
         var faceWidths = new List<double>();
@@ -130,6 +141,7 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             onFullFrame: sampled =>
             {
                 IReadOnlyList<DetectedFace> faces = faceDetector.Detect(sampled.Frame);
+                frameMeta.Add((sampled.TimeSec, faces.Count));
                 foreach (DetectedFace f in faces)
                 {
                     detectionScores.Add(f.Confidence);
@@ -229,6 +241,41 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                     GazeDirection: gaze?.Direction,
                     HeadMotionDeg: headMotion,
                     FaceCount: selection.FaceCount));
+
+                if (multiTracker is not null)
+                {
+                    IReadOnlyList<(string TrackId, DetectedFace Face)> matched = multiTracker.MatchFrame(faces, sampled.TimeSec);
+                    foreach ((string trackId, DetectedFace face) in matched)
+                    {
+                        bool isHeuristicSubject = ReferenceEquals(face, selection.Subject);
+                        Point2f[]? faceLm = isHeuristicSubject ? landmarks : landmarkDetector.Detect(gray, face.Box);
+                        double? faceEar = isHeuristicSubject ? ear : (faceLm is not null ? BlinkDetector.ComputeEar(faceLm) : null);
+                        HeadPose? facePose = isHeuristicSubject ? pose : (faceLm is not null ? HeadPoseEstimator.Estimate(faceLm, sampled.FrameWidth, sampled.FrameHeight) : null);
+                        GazeEstimate? faceGaze = isHeuristicSubject ? gaze : (faceLm is not null ? GazeEstimator.Estimate(gray, faceLm, facePose) : null);
+                        HeadPose? prevTrackPose = multiTracker.GetPreviousPose(trackId);
+                        double? faceMotion = facePose is not null && prevTrackPose is not null
+                            ? HeadPoseEstimator.ComputeAngularDeltaDeg(prevTrackPose, facePose)
+                            : null;
+                        double? lipAperture = FaceSpeakerLinker.ComputeInnerLipAperture(faceLm);
+
+                        multiTracker.RecordObservation(
+                            trackId,
+                            new FaceTrackObservation(
+                                TimeSec: sampled.TimeSec,
+                                Box: face.Box,
+                                Ear: faceEar,
+                                YawDeg: facePose?.YawDeg,
+                                PitchDeg: facePose?.PitchDeg,
+                                RollDeg: facePose?.RollDeg,
+                                GazeX: faceGaze?.GazeXDeg,
+                                GazeY: faceGaze?.GazeYDeg,
+                                GazeDirection: faceGaze?.Direction,
+                                HeadMotionDeg: faceMotion,
+                                InnerLipAperture: lipAperture,
+                                FrameFaceCount: faces.Count),
+                            facePose);
+                    }
+                }
             },
             shouldDecodeBlinkFrame: () => trackedSubjectBox is not null,
             onBlinkFrame: sampled =>
@@ -247,6 +294,55 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             isFaceCurrentlyVisible: () => trackedSubjectBox is not null,
             idleSampleFps: _options.IdleSampleFps,
             noFaceIdleThresholdSec: _options.NoFaceIdleThresholdSec);
+
+        bool multipleFacesDetected = rawSamples.Count > 0 && ((double)multiFaceCount / rawSamples.Count) >= 0.05;
+        bool subjectFaceUncertain = faceFoundCount > 0 && ((double)uncertainCount / faceFoundCount) >= 0.15;
+
+        // M9.4: Optional active-speaker face↔speaker linking via inner-lip aperture motion.
+        int faceTrackCount = 0;
+        IReadOnlyList<FaceSpeakerLink>? faceSpeakerLinks = null;
+        string? linkingNote = null;
+        double effectiveBlinkFps = summary.EffectiveBlinkFps;
+
+        if (multiTracker is not null && speakerTurns is { Count: > 0 })
+        {
+            double sampleStepSec = summary.EffectiveSampleFps > 0.1 ? 1.0 / summary.EffectiveSampleFps : 0.25;
+            IReadOnlyList<FaceTrack> tracks = multiTracker.BuildTracks(sampleStepSec);
+            FaceSpeakerLinkingResult linking = FaceSpeakerLinker.Link(tracks, speakerTurns);
+            faceTrackCount = linking.FaceTrackCount;
+            faceSpeakerLinks = linking.Links;
+
+            string? targetSpeaker = !string.IsNullOrWhiteSpace(subjectSpeaker)
+                ? subjectSpeaker
+                : settings.SubjectSpeaker;
+
+            FaceSpeakerLink? subjectLink = !string.IsNullOrWhiteSpace(targetSpeaker)
+                ? linking.Links.FirstOrDefault(l => string.Equals(l.SpeakerId, targetSpeaker, StringComparison.Ordinal))
+                : null;
+
+            if (subjectLink is not null && linking.TracksById.TryGetValue(subjectLink.TrackId, out FaceTrack? linkedTrack))
+            {
+                List<VisionSample> linkedSamples = BuildSamplesFromTrack(linkedTrack, frameMeta);
+                bool differsFromHeuristic = TrackDiffersFromSamples(linkedTrack, rawSamples);
+
+                rawSamples = linkedSamples;
+                subjectFaceUncertain = false;
+                linkingNote = FormattableString.Invariant(
+                    $"Subject face ({subjectLink.TrackId}) linked to {subjectLink.SpeakerId} via active-speaker lip motion (r = {subjectLink.Correlation:0.00}).");
+
+                if (differsFromHeuristic)
+                {
+                    denseEarSeries = linkedTrack.Observations
+                        .Select(o => (o.TimeSec, o.Ear))
+                        .ToList();
+                    effectiveBlinkFps = summary.EffectiveSampleFps;
+                }
+            }
+            else if (multipleFacesDetected)
+            {
+                subjectFaceUncertain = true;
+            }
+        }
 
         double faceCoverage = ComputeTimeWeightedFaceCoverage(rawSamples, summary.DurationSec);
 
@@ -273,12 +369,9 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             : null;
 
         // Detect blinks on the dense EAR stream using the per-subject adaptive threshold + local 1 s drop ratio.
-        IReadOnlyList<BlinkEvent> blinks = summary.EffectiveBlinkFps >= VisionCueDetector.MinBlinkSampleFps && adaptiveEarThreshold.HasValue
-            ? BlinkDetector.DetectBlinks(denseEarSeries, summary.EffectiveBlinkFps, adaptiveEarThreshold.Value)
+        IReadOnlyList<BlinkEvent> blinks = effectiveBlinkFps >= VisionCueDetector.MinBlinkSampleFps && adaptiveEarThreshold.HasValue
+            ? BlinkDetector.DetectBlinks(denseEarSeries, effectiveBlinkFps, adaptiveEarThreshold.Value)
             : [];
-
-        bool multipleFacesDetected = rawSamples.Count > 0 && ((double)multiFaceCount / rawSamples.Count) >= 0.05;
-        bool subjectFaceUncertain = faceFoundCount > 0 && ((double)uncertainCount / faceFoundCount) >= 0.15;
 
         VisionCueDetectionResult detection = VisionCueDetector.Detect(
             rawSamples,
@@ -288,9 +381,13 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             subjectFaceUncertain,
             acousticBaseline,
             settings,
-            blinkSampleFps: summary.EffectiveBlinkFps,
+            blinkSampleFps: effectiveBlinkFps,
             denseEarSamples: denseEarSeries,
             adaptiveEarThreshold: adaptiveEarThreshold);
+
+        IReadOnlyList<string> finalNotes = linkingNote is not null
+            ? [.. detection.QualityNotes, linkingNote]
+            : detection.QualityNotes;
 
         double halfSampleStepSec = summary.EffectiveSampleFps > 0.1
             ? 0.5 / summary.EffectiveSampleFps
@@ -308,8 +405,10 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             Cues: detection.Cues,
             BaselineBlinksPerMinute: detection.BaselineBlinksPerMinute,
             BaselineHeadMotionDegPerSec: detection.BaselineHeadMotionDegPerSec,
-            QualityNotes: detection.QualityNotes,
-            BlinkSampleFps: summary.EffectiveBlinkFps);
+            QualityNotes: finalNotes,
+            BlinkSampleFps: effectiveBlinkFps,
+            FaceTrackCount: faceTrackCount,
+            FaceSpeakerLinks: faceSpeakerLinks);
 
         sw.Stop();
         double elapsedSec = sw.Elapsed.TotalSeconds;
@@ -334,7 +433,7 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             Height: summary.Height,
             SourceFps: summary.SourceFps,
             EffectiveSampleFps: summary.EffectiveSampleFps,
-            EffectiveBlinkFps: summary.EffectiveBlinkFps,
+            EffectiveBlinkFps: effectiveBlinkFps,
             SampledFrames: rawSamples.Count,
             BlinkSamples: subjectEars.Count,
             BlinkEventsCount: blinks.Count,
@@ -355,7 +454,89 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             FaceVisibleSec: Math.Round(faceVisibleSec, 2),
             BlinksPerMin: blinksPerMin,
             ElapsedSec: Math.Round(elapsedSec, 2),
-            Rtf: Math.Round(rtf, 4));
+            Rtf: Math.Round(rtf, 4),
+            FaceTrackCount: faceTrackCount,
+            FaceSpeakerLinks: faceSpeakerLinks);
+    }
+
+    private static List<VisionSample> BuildSamplesFromTrack(
+        FaceTrack track,
+        List<(double TimeSec, int FaceCount)> frameMeta)
+    {
+        var obsByTime = new Dictionary<double, FaceTrackObservation>(track.Observations.Count);
+        foreach (FaceTrackObservation obs in track.Observations)
+        {
+            obsByTime[obs.TimeSec] = obs;
+        }
+
+        var result = new List<VisionSample>(frameMeta.Count);
+        foreach ((double timeSec, int faceCount) in frameMeta)
+        {
+            if (obsByTime.TryGetValue(timeSec, out FaceTrackObservation? obs))
+            {
+                result.Add(new VisionSample(
+                    TimeSec: timeSec,
+                    FaceFound: true,
+                    Ear: obs.Ear,
+                    YawDeg: obs.YawDeg,
+                    PitchDeg: obs.PitchDeg,
+                    RollDeg: obs.RollDeg,
+                    GazeX: obs.GazeX,
+                    GazeY: obs.GazeY,
+                    FaceBox: obs.Box,
+                    IsBlink: false,
+                    GazeDirection: obs.GazeDirection,
+                    HeadMotionDeg: obs.HeadMotionDeg,
+                    FaceCount: faceCount));
+            }
+            else
+            {
+                result.Add(new VisionSample(
+                    TimeSec: timeSec,
+                    FaceFound: false,
+                    Ear: null,
+                    YawDeg: null,
+                    PitchDeg: null,
+                    RollDeg: null,
+                    GazeX: null,
+                    GazeY: null,
+                    FaceBox: null,
+                    IsBlink: false,
+                    GazeDirection: null,
+                    HeadMotionDeg: null,
+                    FaceCount: faceCount));
+            }
+        }
+
+        return result;
+    }
+
+    private static bool TrackDiffersFromSamples(FaceTrack track, List<VisionSample> heuristicSamples)
+    {
+        var byTime = new Dictionary<double, FaceBox>();
+        foreach (VisionSample s in heuristicSamples)
+        {
+            if (s.FaceFound && s.FaceBox is not null)
+            {
+                byTime[s.TimeSec] = s.FaceBox;
+            }
+        }
+
+        int compared = 0;
+        int matched = 0;
+        foreach (FaceTrackObservation obs in track.Observations)
+        {
+            if (byTime.TryGetValue(obs.TimeSec, out FaceBox? hBox))
+            {
+                compared++;
+                if (SubjectFaceTracker.ComputeIoU(obs.Box, hBox) >= 0.5)
+                {
+                    matched++;
+                }
+            }
+        }
+
+        return compared == 0 || ((double)matched / compared) < 0.80;
     }
 
     public static double ComputeTimeWeightedFaceCoverage(IReadOnlyList<VisionSample> samples, double totalDurationSec)
