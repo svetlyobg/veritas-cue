@@ -6,13 +6,7 @@
 
 Each milestone ends with: `dotnet build -c Release` with zero warnings, `dotnet test --filter Category!=Integration` green, a commit `feat(mX): <summary>`, and an update to `docs/DECISIONS.md` if a spike was run. Do not start a milestone before the previous one passes.
 
-Completed milestones (M0–M7.5, M3.5, M7.1) are in [`done.md`](done.md).
-
-### M8 — Vision module (optional toggle)
-1. Vision classes (3.3), models from `models/vision/`.
-2. Tests on a short recorded clip (integration).
-3. Face lane appears in the timeline only when enabled and `FaceCoverage ≥ 0.5`.
-4. **Face cam view**: a zoomed crop of the subject's face next to the program video (crop from the tracked face box, smoothed over 0.5 s), with EAR/blink, gaze and head-pose overlays drawn as simple markers. Rendered from OpenCV frames in a separate WPF `Image` (not inside VLC). Signal tracks for blink / gaze / head motion added to the M7.5 timeline.
+Completed milestones (M0–M8, M3.5, M7.1, M7.5) are in [`done.md`](done.md).
 
 ### M9 — Hardening & optional extras
 1. Manual `SubjectRanges` UI (drag on timeline) as override/fallback for diarization.

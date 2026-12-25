@@ -101,3 +101,9 @@ Goal: make a recording reviewable like in a video editor. All visuals show **mea
    - Lexicon: bg `ъъъ, ммм, ами, такова, значи, абе, един вид, нали`; en `um, uh, er, like, you know, I mean`. `нали`/`like`/`значи` count only when they are not syntactically required (sentence-initial or isolated) — keep conservative.
 7. **Optional SRT import** (`File → Import subtitles…` and `vcue analyze --srt <file>`): use an existing `.srt` as the transcript and skip Whisper; mark `Transcript.ModelName = "srt-import"`, words get proportional timestamps, quality flag `LowAsrConfidence` if no punctuation. Whisper stays the default.
 **Done when:** on `bg-multiple.mp4` the reviewer can follow who speaks, see waveform/spectrogram, read latency and filler chips, and seek from any track; UI stays ≥ 30 fps while playing on a 1-hour job.
+
+### M8 — Vision module (optional toggle)
+1. Vision classes (3.3), models from `models/vision/`.
+2. Tests on a short recorded clip (integration).
+3. Face lane appears in the timeline only when enabled and `FaceCoverage ≥ 0.5`.
+4. **Face cam view**: a zoomed crop of the subject's face next to the program video (crop from the tracked face box, smoothed over 0.5 s), with EAR/blink, gaze and head-pose overlays drawn as simple markers. Rendered from OpenCV frames in a separate WPF `Image` (not inside VLC). Signal tracks for blink / gaze / head motion added to the M7.5 timeline.
