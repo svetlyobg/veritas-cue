@@ -26,6 +26,7 @@ public sealed class TimelineControl : FrameworkElement
     private const double SpeakerTrackHeight = 24.0;
     private const double WaveformTrackHeight = 36.0;
     private const double SpectrogramTrackHeight = 52.0;
+    private const double VisionSignalTrackHeight = 20.0;
     private const double CueLaneHeight = 22.0;
     private const double LaneGap = 3.0;
     private const double MinVisibleWindowSec = 5.0;
@@ -93,6 +94,14 @@ public sealed class TimelineControl : FrameworkElement
     public static readonly DependencyProperty AcousticWindowsProperty = DependencyProperty.Register(
         nameof(AcousticWindows), typeof(IReadOnlyList<AcousticFrameSummary>), typeof(TimelineControl),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty VisionSamplesProperty = DependencyProperty.Register(
+        nameof(VisionSamples), typeof(IReadOnlyList<VisionSample>), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public static readonly DependencyProperty ShowVisionTracksProperty = DependencyProperty.Register(
+        nameof(ShowVisionTracks), typeof(bool), typeof(TimelineControl),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.AffectsMeasure));
 
     public static readonly DependencyProperty WaveformProperty = DependencyProperty.Register(
         nameof(Waveform), typeof(WaveformData), typeof(TimelineControl),
@@ -183,6 +192,8 @@ public sealed class TimelineControl : FrameworkElement
     public IReadOnlyList<SpeakerTurn>? SpeakerTurns { get => (IReadOnlyList<SpeakerTurn>?)GetValue(SpeakerTurnsProperty); set => SetValue(SpeakerTurnsProperty, value); }
     public IReadOnlyList<TranscriptSegment>? Segments { get => (IReadOnlyList<TranscriptSegment>?)GetValue(SegmentsProperty); set => SetValue(SegmentsProperty, value); }
     public IReadOnlyList<AcousticFrameSummary>? AcousticWindows { get => (IReadOnlyList<AcousticFrameSummary>?)GetValue(AcousticWindowsProperty); set => SetValue(AcousticWindowsProperty, value); }
+    public IReadOnlyList<VisionSample>? VisionSamples { get => (IReadOnlyList<VisionSample>?)GetValue(VisionSamplesProperty); set => SetValue(VisionSamplesProperty, value); }
+    public bool ShowVisionTracks { get => (bool)GetValue(ShowVisionTracksProperty); set => SetValue(ShowVisionTracksProperty, value); }
     public WaveformData? Waveform { get => (WaveformData?)GetValue(WaveformProperty); set => SetValue(WaveformProperty, value); }
     public IReadOnlyList<SpectrogramTileInfo>? SpectrogramTiles { get => (IReadOnlyList<SpectrogramTileInfo>?)GetValue(SpectrogramTilesProperty); set => SetValue(SpectrogramTilesProperty, value); }
     public IReadOnlyDictionary<string, string>? SpeakerColors { get => (IReadOnlyDictionary<string, string>?)GetValue(SpeakerColorsProperty); set => SetValue(SpeakerColorsProperty, value); }
@@ -199,11 +210,13 @@ public sealed class TimelineControl : FrameworkElement
         int laneCount = Lanes?.Count ?? 5;
         bool hasWaveform = Waveform is { PeakCount: > 0 };
         bool hasSpec = SpectrogramTiles is { Count: > 0 } || AcousticWindows is { Count: > 0 };
+        bool hasVision = ShowVisionTracks && VisionSamples is { Count: > 0 };
 
         double height = RulerHeight + 4.0 +
                         (speakerTrackCount * (SpeakerTrackHeight + LaneGap)) +
                         (hasWaveform ? WaveformTrackHeight + LaneGap : 0.0) +
                         (hasSpec ? SpectrogramTrackHeight + LaneGap : 0.0) +
+                        (hasVision ? 3.0 * (VisionSignalTrackHeight + LaneGap) : 0.0) +
                         (laneCount * (CueLaneHeight + LaneGap)) + 8.0;
 
         double width = double.IsInfinity(availableSize.Width) ? 700.0 : availableSize.Width;
@@ -549,6 +562,125 @@ public sealed class TimelineControl : FrameworkElement
 
             dc.Pop();
             y += SpectrogramTrackHeight + LaneGap;
+        }
+
+        // 4b. Vision signal tracks (Blink, Gaze, Head Motion) — shown only when Vision enabled & FaceCoverage >= 0.5
+        if (ShowVisionTracks && VisionSamples is { Count: > 0 } vSamples)
+        {
+            int firstVIdx = FindFirstVisionSampleIndex(vSamples, viewStart - 0.5);
+
+            // Track A: Blink / EAR
+            DrawLaneLabel(dc, "Blink", y, VisionSignalTrackHeight, UiTypeface, GetBrush("#E0A8F0"), dpi);
+            var blinkBg = new Rect(LabelColumnWidth, y, trackWidth, VisionSignalTrackHeight);
+            dc.DrawRectangle(GetBrush("#16141F"), null, blinkBg);
+            dc.PushClip(new RectangleGeometry(blinkBg));
+            Pen earPen = new(GetBrush("#9D4EDD", 0.65), 1.0);
+            earPen.Freeze();
+            Pen blinkTickPen = new(GetBrush("#F72585", 0.95), 2.0);
+            blinkTickPen.Freeze();
+            Point? prevEar = null;
+            for (int i = firstVIdx; i < vSamples.Count; i++)
+            {
+                VisionSample s = vSamples[i];
+                if (s.TimeSec > viewEnd + 0.5)
+                {
+                    break;
+                }
+
+                double sx = TimeToX(s.TimeSec);
+                if (s.IsBlink)
+                {
+                    dc.DrawLine(blinkTickPen, new Point(sx, y + 2), new Point(sx, y + VisionSignalTrackHeight - 2));
+                }
+
+                if (s.FaceFound && s.Ear.HasValue)
+                {
+                    double norm = Math.Clamp((s.Ear.Value - 0.10) / 0.30, 0.0, 1.0);
+                    double ey = y + VisionSignalTrackHeight - 2.0 - (norm * (VisionSignalTrackHeight - 4.0));
+                    var pt = new Point(sx, ey);
+                    if (prevEar.HasValue && (pt.X - prevEar.Value.X) <= (trackWidth * 0.12))
+                    {
+                        dc.DrawLine(earPen, prevEar.Value, pt);
+                    }
+
+                    prevEar = pt;
+                }
+                else
+                {
+                    prevEar = null;
+                }
+            }
+
+            dc.Pop();
+            y += VisionSignalTrackHeight + LaneGap;
+
+            // Track B: Approximate Gaze (horizontal offset)
+            DrawLaneLabel(dc, "Gaze", y, VisionSignalTrackHeight, UiTypeface, GetBrush("#D4A8F8"), dpi);
+            var gazeBg = new Rect(LabelColumnWidth, y, trackWidth, VisionSignalTrackHeight);
+            dc.DrawRectangle(GetBrush("#15141F"), null, gazeBg);
+            double gazeMidY = y + (VisionSignalTrackHeight * 0.5);
+            Pen gazeMidPen = new(GetBrush("#2E2B3F"), 1.0);
+            gazeMidPen.Freeze();
+            dc.DrawLine(gazeMidPen, new Point(LabelColumnWidth, gazeMidY), new Point(LabelColumnWidth + trackWidth, gazeMidY));
+            dc.PushClip(new RectangleGeometry(gazeBg));
+            Pen gazePen = new(GetBrush("#C77DFF", 0.9), 1.3);
+            gazePen.Freeze();
+            Point? prevGaze = null;
+            for (int i = firstVIdx; i < vSamples.Count; i++)
+            {
+                VisionSample s = vSamples[i];
+                if (s.TimeSec > viewEnd + 0.5)
+                {
+                    break;
+                }
+
+                if (s.FaceFound && s.GazeX.HasValue)
+                {
+                    double norm = Math.Clamp(s.GazeX.Value / 40.0, -1.0, 1.0);
+                    double gy = gazeMidY - (norm * ((VisionSignalTrackHeight * 0.5) - 2.0));
+                    var pt = new Point(TimeToX(s.TimeSec), gy);
+                    if (prevGaze.HasValue && (pt.X - prevGaze.Value.X) <= (trackWidth * 0.12))
+                    {
+                        dc.DrawLine(gazePen, prevGaze.Value, pt);
+                    }
+
+                    prevGaze = pt;
+                }
+                else
+                {
+                    prevGaze = null;
+                }
+            }
+
+            dc.Pop();
+            y += VisionSignalTrackHeight + LaneGap;
+
+            // Track C: Head Motion (angular delta)
+            DrawLaneLabel(dc, "Head Motion", y, VisionSignalTrackHeight, UiTypeface, GetBrush("#F0A8C8"), dpi);
+            var motionBg = new Rect(LabelColumnWidth, y, trackWidth, VisionSignalTrackHeight);
+            dc.DrawRectangle(GetBrush("#19131C"), null, motionBg);
+            dc.PushClip(new RectangleGeometry(motionBg));
+            Pen motionPen = new(GetBrush("#B5179E", 0.9), 1.5);
+            motionPen.Freeze();
+            for (int i = firstVIdx; i < vSamples.Count; i++)
+            {
+                VisionSample s = vSamples[i];
+                if (s.TimeSec > viewEnd + 0.5)
+                {
+                    break;
+                }
+
+                if (s.FaceFound && s.HeadMotionDeg.HasValue && s.HeadMotionDeg.Value > 0.1)
+                {
+                    double norm = Math.Clamp(s.HeadMotionDeg.Value / 12.0, 0.0, 1.0);
+                    double barH = Math.Max(1.5, norm * (VisionSignalTrackHeight - 3.0));
+                    double mx = TimeToX(s.TimeSec);
+                    dc.DrawLine(motionPen, new Point(mx, y + VisionSignalTrackHeight - 1.5), new Point(mx, y + VisionSignalTrackHeight - 1.5 - barH));
+                }
+            }
+
+            dc.Pop();
+            y += VisionSignalTrackHeight + LaneGap;
         }
 
         // 5. Cue lanes with short-text chips collapsing to colour bars when narrow
@@ -991,6 +1123,28 @@ public sealed class TimelineControl : FrameworkElement
             Trimming = TextTrimming.CharacterEllipsis,
         };
         dc.DrawText(ft, new Point(6, y + ((laneHeight - ft.Height) * 0.5)));
+    }
+
+    private static int FindFirstVisionSampleIndex(IReadOnlyList<VisionSample> samples, double timeSec)
+    {
+        int lo = 0;
+        int hi = samples.Count - 1;
+        int res = samples.Count;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) / 2);
+            if (samples[mid].TimeSec >= timeSec)
+            {
+                res = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        return Math.Max(0, res - 1);
     }
 
     private static double ChooseTickStep(double visibleDur)

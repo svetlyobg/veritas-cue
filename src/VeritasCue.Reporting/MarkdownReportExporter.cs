@@ -107,7 +107,27 @@ public sealed class MarkdownReportExporter : IReportExporter
             .Append(" dB; Rate = ")
             .Append(bl.SyllablesPerSecMedian.ToString("0.00", Inv)).Append(" ± ").Append(bl.SyllablesPerSecMad.ToString("0.00", Inv))
             .Append(" syl/s; Pause p95 = ")
-            .Append(bl.PauseP95Sec.ToString("0.00", Inv)).Append(" s\n\n");
+            .Append(bl.PauseP95Sec.ToString("0.00", Inv)).Append(" s\n");
+
+        if (report.Vision is { } vis)
+        {
+            sb.Append("- **Vision:** Face coverage ")
+                .Append((vis.FaceCoverage * 100.0).ToString("0.0", Inv)).Append("% at ")
+                .Append(vis.SampleFps.ToString("0.0", Inv)).Append(" fps");
+            if (vis.BaselineBlinksPerMinute.HasValue)
+            {
+                sb.Append("; baseline blink rate ").Append(vis.BaselineBlinksPerMinute.Value.ToString("0.0", Inv)).Append(" blinks/min");
+            }
+
+            if (vis.BaselineHeadMotionDegPerSec.HasValue)
+            {
+                sb.Append("; baseline head motion ").Append(vis.BaselineHeadMotionDegPerSec.Value.ToString("0.0", Inv)).Append(" deg/s");
+            }
+
+            sb.Append('\n');
+        }
+
+        sb.Append('\n');
     }
 
     private static void AppendSpeakersSection(StringBuilder sb, AnalysisReport report)

@@ -81,6 +81,7 @@ public partial class App : Application
             builder.Services.AddSingleton<CueDetailViewModel>();
             builder.Services.AddSingleton<SpeakersViewModel>();
             builder.Services.AddSingleton<InspectorViewModel>();
+            builder.Services.AddSingleton<FaceCamViewModel>();
             builder.Services.AddSingleton<ShellViewModel>();
             builder.Services.AddSingleton<ShellWindow>();
 

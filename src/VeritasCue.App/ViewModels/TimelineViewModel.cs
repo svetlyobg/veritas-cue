@@ -24,6 +24,8 @@ public sealed partial class TimelineViewModel : ObservableObject
     [ObservableProperty] private IReadOnlyList<SpeakerTurn> _speakerTurns = [];
     [ObservableProperty] private IReadOnlyList<TranscriptSegment> _segments = [];
     [ObservableProperty] private IReadOnlyList<AcousticFrameSummary> _acousticWindows = [];
+    [ObservableProperty] private IReadOnlyList<VisionSample> _visionSamples = [];
+    [ObservableProperty] private bool _showVisionTracks;
     [ObservableProperty] private WaveformData? _waveform;
     [ObservableProperty] private IReadOnlyList<SpectrogramTileInfo> _spectrogramTiles = [];
     [ObservableProperty] private IReadOnlyDictionary<string, string> _speakerColors = new Dictionary<string, string>();
@@ -238,6 +240,9 @@ public sealed partial class TimelineViewModel : ObservableObject
         SpeakerTurns = report.Diarization?.Turns ?? [];
         Segments = report.Transcript.Segments;
         AcousticWindows = report.Acoustics.Windows;
+        bool showVision = report.Vision is { FaceCoverage: >= 0.5, Samples.Count: > 0 };
+        ShowVisionTracks = showVision;
+        VisionSamples = showVision ? report.Vision!.Samples : [];
         Waveform = waveform;
         SpectrogramTiles = spectrogramTiles ?? [];
         SpeakerColors = speakerColors;

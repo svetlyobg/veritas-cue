@@ -207,28 +207,64 @@
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
 
-          <vlc:VideoView x:Name="VlcVideoView" Grid.Row="0" Background="Black">
-            <Grid VerticalAlignment="Bottom"
-                  HorizontalAlignment="Stretch"
-                  IsHitTestVisible="False"
-                  Margin="16,0,16,14"
-                  Visibility="{Binding IsCaptionOverlayVisible, Converter={StaticResource BoolToVis}}">
-              <Border Background="#CC0D1017"
-                      BorderBrush="#33FFFFFF"
-                      BorderThickness="1"
-                      CornerRadius="6"
-                      Padding="12,6"
-                      HorizontalAlignment="Center"
-                      MaxWidth="720">
-                <TextBlock TextWrapping="Wrap" TextAlignment="Center" FontSize="15" LineHeight="21">
-                  <Run Text="{Binding CaptionSpeakerPrefix}" Foreground="#72EFDD" FontWeight="SemiBold" />
-                  <Run Text="{Binding CaptionBeforeWord}" Foreground="#E6E9F0" />
-                  <Run Text="{Binding CaptionActiveWord}" Foreground="#111318" Background="#F9C74F" FontWeight="Bold" />
-                  <Run Text="{Binding CaptionAfterWord}" Foreground="#E6E9F0" />
-                </TextBlock>
-              </Border>
-            </Grid>
-          </vlc:VideoView>
+          <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <vlc:VideoView x:Name="VlcVideoView" Grid.Column="0" Background="Black">
+              <Grid VerticalAlignment="Bottom"
+                    HorizontalAlignment="Stretch"
+                    IsHitTestVisible="False"
+                    Margin="16,0,16,14"
+                    Visibility="{Binding IsCaptionOverlayVisible, Converter={StaticResource BoolToVis}}">
+                <Border Background="#CC0D1017"
+                        BorderBrush="#33FFFFFF"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="12,6"
+                        HorizontalAlignment="Center"
+                        MaxWidth="720">
+                  <TextBlock TextWrapping="Wrap" TextAlignment="Center" FontSize="15" LineHeight="21">
+                    <Run Text="{Binding CaptionSpeakerPrefix}" Foreground="#72EFDD" FontWeight="SemiBold" />
+                    <Run Text="{Binding CaptionBeforeWord}" Foreground="#E6E9F0" />
+                    <Run Text="{Binding CaptionActiveWord}" Foreground="#111318" Background="#F9C74F" FontWeight="Bold" />
+                    <Run Text="{Binding CaptionAfterWord}" Foreground="#E6E9F0" />
+                  </TextBlock>
+                </Border>
+              </Grid>
+            </vlc:VideoView>
+
+            <!-- Face Cam View (zoomed subject crop outside VLC, smoothed over 0.5 s, hidden when no face) -->
+            <Border Grid.Column="1"
+                    Width="236"
+                    Background="#11141B"
+                    BorderBrush="#2C313C"
+                    BorderThickness="1,0,0,0"
+                    Padding="6"
+                    Visibility="{Binding FaceCam.IsFaceCamVisible, Converter={StaticResource BoolToVis}}">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Top"
+                           Text="Face Cam (subject)"
+                           Foreground="#C8D0DF"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           Margin="2,0,0,4" />
+                <TextBlock DockPanel.Dock="Bottom"
+                           Text="{Binding FaceCam.StatusReadout}"
+                           Foreground="#9AA4B8"
+                           FontSize="10.5"
+                           TextWrapping="Wrap"
+                           Margin="2,4,2,0" />
+                <Border Background="#0A0C10" BorderBrush="#262B36" BorderThickness="1" CornerRadius="3">
+                  <Image Source="{Binding FaceCam.FrameImage}"
+                         Stretch="Uniform"
+                         RenderOptions.BitmapScalingMode="HighQuality" />
+                </Border>
+              </DockPanel>
+            </Border>
+          </Grid>
 
           <Border Grid.Row="1" Background="#1A1D24" BorderBrush="#2C313C" BorderThickness="0,1,0,0" Padding="8,6">
             <DockPanel>
@@ -268,8 +304,16 @@
                               Padding="7,3"
                               FontSize="11"
                               FontWeight="SemiBold"
-                              Margin="0,0,8,0"
+                              Margin="0,0,4,0"
                               ToolTip="Toggle video captions overlay" />
+                <ToggleButton Content="Face Cam"
+                              IsChecked="{Binding FaceCam.ShowFaceCam, Mode=TwoWay}"
+                              Visibility="{Binding FaceCam.HasVisionData, Converter={StaticResource BoolToVis}}"
+                              Padding="7,3"
+                              FontSize="11"
+                              FontWeight="SemiBold"
+                              Margin="0,0,8,0"
+                              ToolTip="Toggle zoomed subject Face Cam view" />
                 <TextBlock Text="{Binding Player.TimeDisplay}"
                            VerticalAlignment="Center"
                            FontFamily="Consolas"
@@ -328,6 +372,8 @@
                                       SpeakerTurns="{Binding Timeline.SpeakerTurns}"
                                       Segments="{Binding Timeline.Segments}"
                                       AcousticWindows="{Binding Timeline.AcousticWindows}"
+                                      VisionSamples="{Binding Timeline.VisionSamples}"
+                                      ShowVisionTracks="{Binding Timeline.ShowVisionTracks}"
                                       Waveform="{Binding Timeline.Waveform}"
                                       SpectrogramTiles="{Binding Timeline.SpectrogramTiles}"
                                       SpeakerColors="{Binding Timeline.SpeakerColors}"

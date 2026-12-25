@@ -46,6 +46,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public CueDetailViewModel CueDetail { get; }
     public SpeakersViewModel Speakers { get; }
     public InspectorViewModel Inspector { get; }
+    public FaceCamViewModel FaceCam { get; }
 
     public IReadOnlyList<LanguageMode> LanguageModes { get; } = Enum.GetValues<LanguageMode>();
 
@@ -94,7 +95,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         TranscriptViewModel transcript,
         CueDetailViewModel cueDetail,
         SpeakersViewModel speakers,
-        InspectorViewModel inspector)
+        InspectorViewModel inspector,
+        FaceCamViewModel faceCam)
     {
         _pipeline = pipeline;
         _jobStore = jobStore;
@@ -110,6 +112,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         CueDetail = cueDetail;
         Speakers = speakers;
         Inspector = inspector;
+        FaceCam = faceCam;
 
         _appSettings = _settingsStore.Load();
         ApplyAppSettingsToUi(_appSettings);
@@ -119,6 +122,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             Timeline.PositionSec = sec;
             Transcript.UpdateCurrentTime(sec);
             Inspector.UpdateAtTime(sec);
+            FaceCam.UpdateAtTime(sec);
             UpdateCaptionsAtTime(sec);
         };
 
@@ -918,6 +922,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Timeline.LoadFromReport(report, speakerColors);
         Transcript.LoadFromReport(report, speakerColors);
         Inspector.LoadFromReport(report);
+        FaceCam.LoadFromReport(report);
         CueDetail.SetSpeakerLabels(speakerLabels);
         CueDetail.SelectedCue = report.Cues.Count > 0 ? report.Cues[0] : null;
         UpdateCaptionsAtTime(0.0);
@@ -930,8 +935,28 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         List<QualityFlag> warnings = report.Quality.Where(f => f != QualityFlag.Ok).ToList();
-        QualityBanner = warnings.Count > 0
-            ? $"Quality notes: {string.Join(", ", warnings)}"
+        var bannerParts = new List<string>();
+        if (warnings.Count > 0)
+        {
+            bannerParts.Add($"Quality flags: {string.Join(", ", warnings)}");
+        }
+
+        if (report.Vision is { QualityNotes.Count: > 0 } vis)
+        {
+            foreach (string note in vis.QualityNotes)
+            {
+                if (!string.IsNullOrWhiteSpace(note) &&
+                    (note.Contains("not visible enough", StringComparison.OrdinalIgnoreCase) ||
+                     note.Contains("uncertain", StringComparison.OrdinalIgnoreCase) ||
+                     note.Contains("disabled", StringComparison.OrdinalIgnoreCase)))
+                {
+                    bannerParts.Add(note);
+                }
+            }
+        }
+
+        QualityBanner = bannerParts.Count > 0
+            ? string.Join(" · ", bannerParts)
             : string.Empty;
     }
 
@@ -1178,6 +1203,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             cts.Dispose();
         }
 
+        FaceCam.Dispose();
         Player.Dispose();
     }
 }
