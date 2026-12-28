@@ -64,24 +64,19 @@ public sealed class ShotCutDetector
         return isCut;
     }
 
-    /// <summary>
-    /// True when no cut lies between the two times. A cut time is the first frame of the new shot.
-    /// </summary>
-    public static bool IsSameShot(IReadOnlyList<double>? cutTimes, double timeA, double timeB)
-    {
-        if (cutTimes is null)
-        {
-            return true;
-        }
+    /// <summary>True when no cut lies between the two times.</summary>
+    public static bool IsSameShot(IReadOnlyList<double>? cutTimes, double timeA, double timeB) =>
+        ShotIndex(cutTimes, timeA) == ShotIndex(cutTimes, timeB);
 
-        double from = Math.Min(timeA, timeB);
-        double to = Math.Max(timeA, timeB);
+    /// <summary>Zero-based shot number at a time. A cut time is the first frame of the new shot.</summary>
+    public static int ShotIndex(IReadOnlyList<double>? cutTimes, double timeSec)
+    {
         int lo = 0;
-        int hi = cutTimes.Count;
+        int hi = cutTimes?.Count ?? 0;
         while (lo < hi)
         {
             int mid = lo + ((hi - lo) / 2);
-            if (cutTimes[mid] <= from)
+            if (cutTimes![mid] <= timeSec)
             {
                 lo = mid + 1;
             }
@@ -91,7 +86,7 @@ public sealed class ShotCutDetector
             }
         }
 
-        return lo == cutTimes.Count || cutTimes[lo] > to;
+        return lo;
     }
 
     /// <summary>

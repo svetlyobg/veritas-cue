@@ -143,8 +143,13 @@ public sealed class ActiveSpeakerTimeline
             return (linked.Track.TrackId, ActiveFaceBasis.SpeakerLink);
         }
 
-        // Everyone speaking has a known face and none of those is on screen: any other face would be wrong.
-        if (visible.Count == 0 || speaking.All(speakerByTrack.ContainsValue))
+        // Everyone speaking has a known face in this shot and none of those is on screen: any other face
+        // would be wrong. Links from other shots say nothing about the faces here.
+        bool HasKnownFaceInThisShot(string speaker) => tracks.Any(track =>
+            speakerByTrack.TryGetValue(track.TrackId, out string? spk) &&
+            string.Equals(spk, speaker, StringComparison.Ordinal) &&
+            ShotCutDetector.IsSameShot(shotCuts, track.Samples[0].TimeSec, t));
+        if (visible.Count == 0 || speaking.All(HasKnownFaceInThisShot))
         {
             return (null, ActiveFaceBasis.None);
         }

@@ -79,6 +79,45 @@ public sealed class ShotCutTests
         result.Links.Should().OnlyContain(l => l.SpeakerId == "S1" && l.IsReliable);
     }
 
+    [Fact]
+    public void ApplySubjectLink_UsesTheLinkedFaceOnlyInItsOwnShot()
+    {
+        static VisionSample Sample(double t, double? x) => new(
+            t, x.HasValue, null, null, null, null, null, null, x.HasValue ? new FaceBox(x.Value, 0, 100, 120) : null);
+
+        // Shots: 0-10 s and 10-20 s. The link was made in the second one, where the face is hidden once.
+        List<VisionSample> heuristic = [Sample(1, 50), Sample(5, 50), Sample(12, 50), Sample(15, 50), Sample(18, 50)];
+        List<VisionSample> linked = [Sample(1, null), Sample(5, null), Sample(12, 300), Sample(15, null), Sample(18, 300)];
+
+        (List<VisionSample> samples, double share) = VisionAnalyzer.ApplySubjectLink(
+            heuristic, linked, new HashSet<int> { 1 }, [10.0]);
+
+        samples.Select(s => s.FaceBox?.X).Should().Equal(50, 50, 300, null, 300);
+        share.Should().Be(0.5);
+    }
+
+    [Fact]
+    public void ActiveSpeaker_LinkFromAnotherShot_DoesNotBlockLipMotionHere()
+    {
+        static FaceTrackInfo Track(string id, int from, double lip) => new(
+            id,
+            10.0,
+            Enumerable.Range(0, 40)
+                .Select(i => new FaceTrackSample(from + (i * 0.25), new FaceBox(0, 0, 100, 120), lip))
+                .ToList());
+
+        ActiveSpeakerTimeline timeline = ActiveSpeakerTimeline.Build(
+            [Track("F1", 0, 1.0), Track("F2", 10, 2.5)],
+            [new("F1", "S1", 0.5, 100, 10.0, IsReliable: true)],
+            [new("S1", 0.0, 20.0)],
+            20.0,
+            [10.0]);
+
+        timeline.At(5.0)!.TrackId.Should().Be("F1");
+        timeline.At(15.0)!.TrackId.Should().Be("F2");
+        timeline.At(15.0)!.Basis.Should().Be(ActiveFaceBasis.LipMotion);
+    }
+
     /// <summary>16 fps lip stream articulating during S1's turns; <paramref name="noise"/> weakens the match.</summary>
     private static FaceTrack SpeakingTrack(string id, double from, double to, double noise = 0.002)
     {

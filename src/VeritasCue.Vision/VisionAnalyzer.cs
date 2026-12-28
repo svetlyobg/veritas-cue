@@ -48,6 +48,9 @@ public sealed record VisionBenchmarkResult(
 /// </summary>
 public sealed class VisionAnalyzer : IVisionAnalyzer
 {
+    /// <summary>Below this share of linked face frames the subject stays marked as uncertain.</summary>
+    public const double MinLinkedShareForCertainSubject = 0.80;
+
     private readonly IToolLocator _toolLocator;
     private readonly VisionOptions _options;
 
@@ -367,17 +370,33 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             if (subjectLinks.Count > 0)
             {
                 FaceTrack linkedTrack = JoinTracks(subjectLinks.Select(l => linking.TracksById[l.TrackId]));
-                List<VisionSample> linkedSamples = BuildSamplesFromTrack(linkedTrack, frameMeta);
+                HashSet<int> linkedShots = linkedTrack.Observations
+                    .Select(o => ShotCutDetector.ShotIndex(shotCuts, o.TimeSec))
+                    .ToHashSet();
                 bool differsFromHeuristic = TrackDiffersFromSamples(linkedTrack, rawSamples);
 
-                rawSamples = linkedSamples;
-                subjectFaceUncertain = false;
+                (rawSamples, double linkedShare) = ApplySubjectLink(
+                    rawSamples,
+                    BuildSamplesFromTrack(linkedTrack, frameMeta),
+                    linkedShots,
+                    shotCuts);
+                bool coversSubject = linkedShare >= MinLinkedShareForCertainSubject;
+                subjectFaceUncertain = !coversSubject && multipleFacesDetected;
                 linkingNote = FormattableString.Invariant(
                     $"Subject face linked by lip motion (r = {subjectLinks[0].Correlation:0.00})");
+                if (!coversSubject)
+                {
+                    linkingNote += FormattableString.Invariant(
+                        $" in {linkedShare * 100.0:0}% of the frames; the most prominent face is used in other shots");
+                }
 
                 if (differsFromHeuristic && linkedTrack.DenseSamples is { Count: > 0 } dense)
                 {
-                    denseEarSeries = dense.Select(d => (d.TimeSec, d.Ear)).ToList();
+                    denseEarSeries = denseEarSeries
+                        .Where(e => !linkedShots.Contains(ShotCutDetector.ShotIndex(shotCuts, e.TimeSec)))
+                        .Concat(dense.Select(d => (d.TimeSec, d.Ear)))
+                        .OrderBy(e => e.TimeSec)
+                        .ToList();
                 }
             }
             else if (multipleFacesDetected)
@@ -503,6 +522,39 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             FaceSpeakerLinks: faceSpeakerLinks);
     }
 
+    /// <summary>
+    /// Uses the linked face in the shots where the link was made and keeps the heuristic subject in all
+    /// others, so a link in one short shot does not discard the rest of the video. Also returns the share
+    /// of face frames that come from the link.
+    /// </summary>
+    public static (List<VisionSample> Samples, double LinkedShare) ApplySubjectLink(
+        IReadOnlyList<VisionSample> heuristicSamples,
+        IReadOnlyList<VisionSample> linkedSamples,
+        IReadOnlySet<int> linkedShots,
+        IReadOnlyList<double> shotCuts)
+    {
+        ArgumentNullException.ThrowIfNull(heuristicSamples);
+        ArgumentNullException.ThrowIfNull(linkedSamples);
+        ArgumentNullException.ThrowIfNull(linkedShots);
+
+        var merged = new List<VisionSample>(heuristicSamples.Count);
+        int faceFrames = 0;
+        int linkedFrames = 0;
+        for (int i = 0; i < heuristicSamples.Count; i++)
+        {
+            bool isLinked = linkedShots.Contains(ShotCutDetector.ShotIndex(shotCuts, heuristicSamples[i].TimeSec));
+            VisionSample sample = isLinked ? linkedSamples[i] : heuristicSamples[i];
+            merged.Add(sample);
+            if (sample.FaceFound)
+            {
+                faceFrames++;
+                linkedFrames += isLinked ? 1 : 0;
+            }
+        }
+
+        return (merged, faceFrames > 0 ? (double)linkedFrames / faceFrames : 0.0);
+    }
+
     /// <summary>Joins one person's tracks from different shots; they never overlap in time.</summary>
     private static FaceTrack JoinTracks(IEnumerable<FaceTrack> tracks)
     {
@@ -545,7 +597,9 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                 score is not null ? Math.Round(score.Correlation, 4) : null,
                 score?.SecondCorrelation is double second ? Math.Round(second, 4) : null,
                 score is not null ? Math.Round(score.ChunkWinRate, 3) : null,
-                score?.ChunkCount ?? 0));
+                score?.ChunkCount ?? 0,
+                score?.TransitionCount ?? 0,
+                score?.AgreeingTransitions ?? 0));
         }
 
         return infos;

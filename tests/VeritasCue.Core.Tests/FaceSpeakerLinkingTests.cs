@@ -132,16 +132,18 @@ public sealed class FaceSpeakerLinkingTests
     }
 
     [Theory]
-    [InlineData(0.30, 0.20, 7, 10, true)]
-    [InlineData(0.29, 0.00, 10, 10, false)]
-    [InlineData(0.45, 0.36, 10, 10, false)]
-    [InlineData(0.45, -0.40, 6, 10, false)]
-    [InlineData(0.45, -0.40, 2, 2, false)]
-    [InlineData(0.45, -0.40, 0, 0, false)]
-    public void FaceTrackScore_IsReliable_NeedsCorrelationMarginAndChunkConsistency(
-        double r, double second, int wins, int chunks, bool expected)
+    [InlineData(0.30, 0.20, 7, 10, 10, 7, true)]
+    [InlineData(0.45, -0.40, 1, 1, 4, 4, true)]
+    [InlineData(0.29, 0.00, 10, 10, 10, 10, false)]
+    [InlineData(0.45, 0.36, 10, 10, 10, 10, false)]
+    [InlineData(0.45, -0.40, 6, 10, 10, 10, false)]
+    [InlineData(0.45, -0.40, 0, 0, 10, 10, false)]
+    [InlineData(0.45, -0.40, 2, 2, 3, 3, false)]
+    [InlineData(0.45, -0.40, 2, 2, 20, 13, false)]
+    public void FaceTrackScore_IsReliable_NeedsCorrelationMarginChunkWinsAndTransitions(
+        double r, double second, int wins, int chunks, int transitions, int agreeing, bool expected)
     {
-        var score = new FaceTrackScore(new FaceTrack("F1", [], 60.0), "S1", r, second, 500, wins, chunks);
+        var score = new FaceTrackScore(new FaceTrack("F1", [], 60.0), "S1", r, second, 500, wins, chunks, transitions, agreeing);
 
         score.IsReliable.Should().Be(expected);
     }
@@ -157,6 +159,33 @@ public sealed class FaceSpeakerLinkingTests
 
         link.Correlation.Should().BeGreaterThan(FaceSpeakerLinker.ReliableCorrelation);
         link.IsReliable.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Link_FaceOnScreenUnderAMinute_IsReliableWhenLipsFollowEveryStartAndStop()
+    {
+        var turns = AlternatingTurns(durationSec: 120.0, turnSec: 6.0);
+        FaceTrack face = BuildDenseTrack("F1", 50.0, t => t % 12.0 < 6.0);
+
+        FaceSpeakerLink link = FaceSpeakerLinker.Link([face], turns).Links.Should().ContainSingle().Subject;
+
+        link.IsReliable.Should().BeTrue();
+        link.TransitionCount.Should().Be(8); // Starts at 12, 24, 36, 48 and stops at 6, 18, 30, 42.
+        link.AgreeingTransitions.Should().Be(8);
+    }
+
+    [Fact]
+    public void CountTransitions_CountsOnlyVisibleOnes_AndChecksTheDirection()
+    {
+        // Lips move during 10-20 s only; the face is on screen for 0-40 s at 10 samples/s.
+        List<(double TimeSec, double Activity)> activity = Enumerable.Range(0, 400)
+            .Select(i => (i / 10.0, i is >= 100 and < 200 ? 1.0 : 0.1))
+            .ToList();
+
+        FaceSpeakerLinker.CountTransitions(activity, [new("S1", 10.0, 20.0)]).Should().Be((2, 2));
+        FaceSpeakerLinker.CountTransitions(activity, [new("S1", 0.0, 10.0), new("S1", 20.0, 60.0)]).Should().Be((2, 0));
+        FaceSpeakerLinker.CountTransitions(activity, [new("S1", 10.0, 15.0), new("S1", 15.0, 20.0)]).Should().Be((2, 2));
+        FaceSpeakerLinker.CountTransitions(activity, [new("S1", 50.0, 60.0)]).Should().Be((0, 0));
     }
 
     [Fact]

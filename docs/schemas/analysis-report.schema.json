@@ -1126,6 +1126,14 @@
               "isReliable": {
                 "type": "boolean",
                 "default": false
+              },
+              "transitionCount": {
+                "type": "integer",
+                "default": 0
+              },
+              "agreeingTransitions": {
+                "type": "integer",
+                "default": 0
               }
             },
             "required": [
@@ -1226,6 +1234,14 @@
                 "default": null
               },
               "chunkCount": {
+                "type": "integer",
+                "default": 0
+              },
+              "transitionCount": {
+                "type": "integer",
+                "default": 0
+              },
+              "agreeingTransitions": {
                 "type": "integer",
                 "default": 0
               }

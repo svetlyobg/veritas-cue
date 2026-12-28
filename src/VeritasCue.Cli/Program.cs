@@ -824,16 +824,23 @@ public static class Program
             Description = "Run diarization first and link face tracks to speakers via lip motion.",
         };
 
+        var speakersOpt = new Option<int?>("--speakers")
+        {
+            Description = "Known number of speakers for --link-speakers (default: automatic).",
+        };
+
         var cmd = new Command("vision-bench", "Run VisionAnalyzer benchmark on video file(s) and print aggregate metrics.")
         {
             filesArg,
             linkSpeakersOpt,
+            speakersOpt,
         };
 
         cmd.SetAction(async (parseResult, cancellationToken) =>
         {
             string[] files = parseResult.GetValue(filesArg) ?? [];
             bool linkSpeakers = parseResult.GetValue(linkSpeakersOpt);
+            int? numSpeakers = parseResult.GetValue(speakersOpt);
             var analyzer = services.GetRequiredService<IVisionAnalyzer>() as VisionAnalyzer
                 ?? throw new InvalidOperationException("VisionAnalyzer is not registered.");
             var settings = new AnalysisSettings(
@@ -845,7 +852,8 @@ public static class Program
                 BaselineSec: 30.0,
                 SubjectRanges: null,
                 Llm: null,
-                Thresholds: new Thresholds());
+                Thresholds: new Thresholds(),
+                NumSpeakers: numSpeakers);
 
             foreach (string file in files)
             {
@@ -960,7 +968,7 @@ public static class Program
                     foreach (FaceTrackInfo track in r.Analysis.FaceTracks ?? [])
                     {
                         Console.WriteLine(FormattableString.Invariant(
-                            $"    Track: {track.TrackId} | visible={track.VisibleSec:0.0}s | best={track.BestSpeakerId ?? "none"} r={track.BestCorrelation:0.0000} | second r={track.SecondCorrelation:0.0000} | chunkWin={track.ChunkWinRate:P0} of {track.ChunkCount}"));
+                            $"    Track: {track.TrackId} | visible={track.VisibleSec:0.0}s | best={track.BestSpeakerId ?? "none"} r={track.BestCorrelation:0.0000} | second r={track.SecondCorrelation:0.0000} | chunkWin={track.ChunkWinRate:P0} of {track.ChunkCount} | transitions={track.AgreeingTransitions}/{track.TransitionCount}"));
                     }
 
                     if (r.Analysis.FaceTracks is { Count: > 0 } faceTracks)

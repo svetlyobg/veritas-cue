@@ -83,7 +83,9 @@ public sealed record FaceSpeakerLink(
     double? SecondCorrelation = null,
     double? ChunkWinRate = null,
     int ChunkCount = 0,
-    bool IsReliable = false);
+    bool IsReliable = false,
+    int TransitionCount = 0,
+    int AgreeingTransitions = 0);
 
 public sealed record FaceTrackSample(
     double TimeSec,
@@ -99,7 +101,9 @@ public sealed record FaceTrackInfo(
     double? BestCorrelation = null,
     double? SecondCorrelation = null,
     double? ChunkWinRate = null,
-    int ChunkCount = 0);
+    int ChunkCount = 0,
+    int TransitionCount = 0,
+    int AgreeingTransitions = 0);
 
 public sealed record VisionAnalysis(
     string SchemaVersion,

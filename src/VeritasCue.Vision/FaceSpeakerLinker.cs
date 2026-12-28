@@ -35,7 +35,9 @@ public sealed record FaceTrackScore(
     double? SecondCorrelation,
     int SampleCount,
     int ChunkWins,
-    int ChunkCount)
+    int ChunkCount,
+    int TransitionCount,
+    int AgreeingTransitions)
 {
     public double Margin => Correlation - Math.Max(0.0, SecondCorrelation ?? 0.0);
 
@@ -44,8 +46,10 @@ public sealed record FaceTrackScore(
     public bool IsReliable =>
         Correlation >= FaceSpeakerLinker.ReliableCorrelation &&
         Margin >= FaceSpeakerLinker.ReliableMargin - 1e-9 &&
-        ChunkCount >= FaceSpeakerLinker.MinEvidenceChunks &&
-        ChunkWinRate >= FaceSpeakerLinker.MinChunkWinRate;
+        ChunkCount > 0 &&
+        ChunkWinRate >= FaceSpeakerLinker.MinChunkWinRate &&
+        AgreeingTransitions >= FaceSpeakerLinker.MinAgreeingTransitions &&
+        AgreeingTransitions >= TransitionCount * FaceSpeakerLinker.MinTransitionAgreement;
 }
 
 public sealed record FaceSpeakerLinkingResult(
@@ -275,9 +279,15 @@ public static class FaceSpeakerLinker
 
     /// <summary>
     /// A speaker with one or two long turns gives a high correlation from slow drift alone (a step function
-    /// of time), so a link needs speech on/off changes in at least this many separate chunks.
+    /// of time), so the lips must follow the speaker starting or stopping at least this many times on screen.
     /// </summary>
-    public const int MinEvidenceChunks = 3;
+    public const int MinAgreeingTransitions = 4;
+
+    /// <summary>With many turns a few agreeing transitions happen by chance, so most of them must agree.</summary>
+    public const double MinTransitionAgreement = 0.70;
+
+    /// <summary>Lip activity is compared over at most this long before and after a transition.</summary>
+    public const double TransitionWindowSec = 2.0;
 
     private const double HighPassHalfWindowSec = 0.35;
     private const double LowPassNeighbourWeight = 0.25;
@@ -440,7 +450,8 @@ public static class FaceSpeakerLinker
             (string best, double bestR, int bestN) = perSpeaker[0];
             double? secondR = perSpeaker.Count > 1 ? perSpeaker[1].R : null;
             (int wins, int chunks) = CountChunkWins(track.TrackId, best, labelled);
-            scores.Add(new FaceTrackScore(track, best, bestR, secondR, bestN, wins, chunks));
+            (int transitions, int agreeing) = CountTransitions(activityById[track.TrackId], turnsBySpeaker[best]);
+            scores.Add(new FaceTrackScore(track, best, bestR, secondR, bestN, wins, chunks, transitions, agreeing));
         }
 
         // Greedy assignment: reliable evidence first, then highest correlation. A speaker can have several
@@ -473,10 +484,71 @@ public static class FaceSpeakerLinker
                 SecondCorrelation: s.SecondCorrelation.HasValue ? Math.Round(s.SecondCorrelation.Value, 4) : null,
                 ChunkWinRate: Math.Round(s.ChunkWinRate, 3),
                 ChunkCount: s.ChunkCount,
+                TransitionCount: s.TransitionCount,
+                AgreeingTransitions: s.AgreeingTransitions,
                 IsReliable: s.IsReliable));
         }
 
         return new FaceSpeakerLinkingResult(tracks.Count, links, tracksById, scores, activityById);
+    }
+
+    /// <summary>
+    /// Counts how often the speaker starts or stops talking while the face is on screen, and how often the
+    /// lips move more on the talking side. Each side ends at the neighbouring transition; transitions
+    /// without enough samples on both sides are not counted.
+    /// </summary>
+    public static (int Transitions, int Agreeing) CountTransitions(
+        IReadOnlyList<(double TimeSec, double Activity)> activity,
+        IReadOnlyList<SpeakerTurn> sortedSpeakerTurns)
+    {
+        ArgumentNullException.ThrowIfNull(activity);
+        ArgumentNullException.ThrowIfNull(sortedSpeakerTurns);
+
+        // Join touching or overlapping turns, so only real starts and stops remain.
+        var speech = new List<(double Start, double End)>(sortedSpeakerTurns.Count);
+        foreach (SpeakerTurn turn in sortedSpeakerTurns)
+        {
+            if (speech.Count > 0 && turn.StartSec <= speech[^1].End)
+            {
+                speech[^1] = (speech[^1].Start, Math.Max(speech[^1].End, turn.EndSec));
+            }
+            else
+            {
+                speech.Add((turn.StartSec, turn.EndSec));
+            }
+        }
+
+        double MeanActivity(double from, double to)
+        {
+            List<double> values = activity.Where(a => a.TimeSec >= from && a.TimeSec < to).Select(a => a.Activity).ToList();
+            return values.Count >= MinClassSamples ? values.Average() : double.NaN;
+        }
+
+        int transitions = 0;
+        int agreeing = 0;
+        void Compare(double talking, double quiet)
+        {
+            if (double.IsFinite(talking) && double.IsFinite(quiet))
+            {
+                transitions++;
+                agreeing += talking > quiet ? 1 : 0;
+            }
+        }
+
+        for (int i = 0; i < speech.Count; i++)
+        {
+            (double start, double end) = speech[i];
+            double previousEnd = i > 0 ? speech[i - 1].End : double.NegativeInfinity;
+            double nextStart = i + 1 < speech.Count ? speech[i + 1].Start : double.PositiveInfinity;
+            Compare(
+                talking: MeanActivity(start, Math.Min(end, start + TransitionWindowSec)),
+                quiet: MeanActivity(Math.Max(previousEnd, start - TransitionWindowSec), start));
+            Compare(
+                talking: MeanActivity(Math.Max(start, end - TransitionWindowSec), end),
+                quiet: MeanActivity(end, Math.Min(nextStart, end + TransitionWindowSec)));
+        }
+
+        return (transitions, agreeing);
     }
 
     private static bool OverlapInTime(FaceTrack a, FaceTrack b)
