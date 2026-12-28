@@ -18,6 +18,9 @@ updates:
       # Stay on the .NET 10 LTS line; major bumps are a deliberate decision
       - dependency-name: "Microsoft.Extensions.*"
         update-types: ["version-update:semver-major"]
+      # Version 11 requires Microsoft.Extensions.* 11
+      - dependency-name: "Serilog.Extensions.Hosting"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
