@@ -160,7 +160,7 @@ This file records technical decisions and spike verification results referenced 
   - **Change:** the "at least `3` chunks of 30 s" rule is replaced. A reliable link now needs lip activity to rise when the speaker starts, or fall when they stop, at `>= 4` on-screen transitions and at `>= 70 %` of all of them (up to `2 s` compared on each side). `r >= 0.30`, margin `>= 0.10` and the best face in `>= 70 %` of 30 s chunks still apply. Shots under 90 s can now be linked.
   - **Links apply per shot:** the linked face is used only in the shots where the link was made; other shots keep the heuristic face. `SubjectUncertain` is cleared only when `>= 80 %` of face frames come from the link. Without this, one 54 s link on `bg-multiple-2.mp4` reduced face coverage from `0.929` to `0.113` and vision cues to `0`.
   - **Benchmark (`vcue vision-bench --link-speakers`, reliable links before → after):**
-    - `bg-multiple-2.mp4` (auto and `--speakers 3`): `0 → 1`: `F4`, `r = 0.47`, second `-0.20` (auto) / `-0.34` (3 speakers), chunk wins `2 of 2`, transitions `8 of 10`, visible `54.6 s`. Not yet confirmed against the video.
+    - `bg-multiple-2.mp4` (auto and `--speakers 3`): `0 → 1`: `F4`, `r = 0.47`, second `-0.20` (auto) / `-0.34` (3 speakers), chunk wins `2 of 2`, transitions `8 of 10`, visible `54.6 s`. Confirmed by the maintainer against the video (2026-12-28).
     - `en-multiple.mp4`: `0 → 0`; the wrong `F3 -> S2` has `1` transition.
     - `Two-cut.mp4`: `0 → 0`; no candidate has more than `1` agreeing transition.
   - The `4` / `70 %` limits were chosen before measuring and are checked on these three clips only.
