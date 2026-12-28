@@ -21,6 +21,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     private long _lastUiDispatchTicks;
     private volatile bool _pauseAfterSeekRender;
     private volatile bool _isEnded;
+    private bool _disposed;
     private long _pendingSeekMs = -1;
 
     [ObservableProperty]
@@ -271,6 +272,13 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        // Called by the closing window and again by the DI host; LibVLC crashes when used after release.
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _mediaPlayer.TimeChanged -= OnTimeChanged;
         _mediaPlayer.Playing -= OnPlaying;
         _mediaPlayer.Paused -= OnPaused;
