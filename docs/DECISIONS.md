@@ -139,3 +139,14 @@ This file records technical decisions and spike verification results referenced 
   - **Benchmark on `samples/en-multiple.mp4` (`300.00 s`, `1920×1080`, `16 fps`, `vcue vision-bench --link-speakers`, numbers only):**
     - `RTF = 0.111×` (`33.14 s`), `FaceCoverage = 1.000`, `FaceTracks = 4`, `LinkedTracks = 1`, `subjectSpeaker = S2`.
     - Link: `F3 -> S2` (`r = 0.4102`, `1,200` samples, `300.0 s` visible). Unambiguous link resolved the subject face (`SubjectFaceHeight` shifted from `141.7 px` heuristic to `115.9 px` linked track `F3`) and cleared `SubjectUncertain`.
+- [x] **M9.4 follow-up — Link Reliability, Dense Lip Signal, Active Speaker (2026-12-28):**
+  - **Problem:** manual review of `samples/en-multiple.mp4` showed `F3 -> S2` (`r = 0.41`) was the wrong face.
+  - **Likely cause:** auto diarization returns `S2` as a single `247 s` turn (`S1`: 2 turns, `48 s`). "S2 is talking" is then a step function of time, so slow drift in any face can correlate with it. Only `1` of the ten 30 s chunks contains an on/off change usable as evidence for `S2`.
+  - **Reliable link:** `r >= 0.30`, margin `>= 0.10` over the second-best speaker, and the same face best in `>= 70 %` of 30 s chunks, with at least `3` such chunks. Clips under about 90 s therefore never get a reliable link. Weaker matches (`r >= 0.15`, margin `>= 0.05`) are stored in `vision.json` as hints and never select a face.
+  - **Lip signal:** inner-lip aperture for every track on the dense blink stream, high-passed (0.7 s moving mean), lightly smoothed, RMS over `±0.5 s`, clipped at p95. Tracks match on predicted positions so ids do not swap when faces cross. Track ids are not reset at scene cuts (known limitation).
+  - **Active speaker Face Cam:** reliably linked face of the current speaker, else a face with clearly highest lip motion (`>= 1.5×` its own median and `>= 1.4×` the next face), else a "Speaker not on screen" placeholder. Spans under `0.7 s` are removed; pauses up to `2 s` keep the face.
+  - **Benchmark (`vcue vision-bench samples/en-multiple.mp4 --link-speakers`, numbers only):**
+    - Before: `33 s` (RTF `0.11×`), 1 link used for the subject (`F3 -> S2`, `r = 0.41`), `SubjectUncertain` cleared.
+    - After: `56 s` (RTF `0.19×`), 0 reliable links, 2 hints, `SubjectUncertain` kept.
+    - Tracks (best r / second r / visible / chunk wins): `F1` `0.01 / -0.03 / 300.0 s / 0 of 2`; `F2` `0.19 / -0.17 / 300.0 s / 2 of 2`; `F3` `0.45 / -0.47 / 300.0 s / 1 of 1`; `F4` `0.10 / -0.11 / 298.8 s / 0 of 1`.
+    - Active-speaker mode: a face for `80 s` of `300 s` (lip motion only), placeholder otherwise. Whether those faces are right has not been checked against the video.
