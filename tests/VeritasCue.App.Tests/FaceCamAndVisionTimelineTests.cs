@@ -1,3 +1,4 @@
+using System.IO;
 using FluentAssertions;
 using VeritasCue.App.ViewModels;
 using VeritasCue.Core.Models;
@@ -43,6 +44,81 @@ public sealed class FaceCamAndVisionTimelineTests
 
         vm.ShowFaceCam = false;
         vm.IsFaceCamVisible.Should().BeFalse();
+    }
+
+    [Fact]
+    public void FaceCamViewModel_ActiveSpeakerMode_FollowsSpeakerAndShowsPlaceholderWhenOffScreen()
+    {
+        string video = Path.GetTempFileName();
+        try
+        {
+            using var vm = new FaceCamViewModel();
+            vm.LoadFromReport(MakeTwoFaceReport(video));
+            vm.HasFaceTracks.Should().BeTrue();
+            vm.ShowFaceCam = false; // No frame decoding: the media file is a stub.
+            vm.IsActiveSpeakerMode = true;
+            vm.ShowFaceCam = true;
+
+            vm.UpdateAtTime(2.0);
+            vm.HasFaceAtCurrentTime.Should().BeTrue();
+            vm.StatusReadout.Should().Be("Ivan · F1");
+
+            vm.UpdateAtTime(7.0); // S2 speaks but has no reliable link and no clear lip motion.
+            vm.HasFaceAtCurrentTime.Should().BeFalse();
+            vm.IsPlaceholderVisible.Should().BeTrue();
+            vm.IsFaceCamVisible.Should().BeTrue();
+
+            vm.IsSubjectMode = true;
+            vm.IsPlaceholderVisible.Should().BeFalse();
+        }
+        finally
+        {
+            File.Delete(video);
+        }
+    }
+
+    [Fact]
+    public void FaceCamViewModel_TrackOverlay_LabelsOnlyReliableLinks()
+    {
+        using var vm = new FaceCamViewModel();
+        vm.LoadFromReport(MakeTwoFaceReport("missing.mp4"));
+        vm.OverlayItems.Should().BeEmpty();
+
+        vm.ShowTrackOverlay = true;
+        vm.UpdateAtTime(2.0);
+        vm.OverlayItems.Select(i => i.Label).Should().Equal("F1 → Ivan", "F2 → —");
+
+        vm.UpdateSpeakerLabels(new Dictionary<string, string?> { ["S1"] = null });
+        vm.OverlayItems[0].Label.Should().Be("F1 → S1");
+    }
+
+    private static AnalysisReport MakeTwoFaceReport(string videoPath)
+    {
+        FaceTrackInfo Track(string id, double x) => new(
+            id,
+            10.0,
+            Enumerable.Range(0, 40).Select(i => new FaceTrackSample(i * 0.25, new FaceBox(x, 50, 100, 120), 1.0)).ToList());
+
+        AnalysisReport report = MakeReport(faceCoverage: 1.0);
+        return report with
+        {
+            Source = report.Source with { LocalPath = videoPath },
+            Diarization = new DiarizationResult(
+                "1.0", true, 2, false, "S1",
+                [new("S1", "Ivan", 5, 1, null), new("S2", null, 5, 1, null)],
+                [new("S1", 0.0, 5.0), new("S2", 5.0, 10.0)],
+                0.0,
+                [QualityFlag.Ok]),
+            Vision = report.Vision! with
+            {
+                FaceTracks = [Track("F1", 50), Track("F2", 400)],
+                FaceSpeakerLinks =
+                [
+                    new("F1", "S1", 0.5, 100, 10.0, IsReliable: true),
+                    new("F2", "S2", 0.2, 100, 10.0),
+                ],
+            },
+        };
     }
 
     [Fact]

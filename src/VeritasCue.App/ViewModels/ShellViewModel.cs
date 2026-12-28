@@ -922,6 +922,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Timeline.UpdateSpeakerLabels(labelMap);
         CueDetail.SetSpeakerLabels(labelMap);
         Inspector.RefreshSpeakerLabels(labelMap);
+        FaceCam.UpdateSpeakerLabels(labelMap);
         UpdateCaptionsAtTime(Player.PositionSec);
         if (!string.IsNullOrWhiteSpace(subject))
         {

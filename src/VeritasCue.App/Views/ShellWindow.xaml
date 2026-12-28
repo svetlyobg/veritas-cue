@@ -214,25 +214,60 @@
             </Grid.ColumnDefinitions>
 
             <vlc:VideoView x:Name="VlcVideoView" Grid.Column="0" Background="Black">
-              <Grid VerticalAlignment="Bottom"
-                    HorizontalAlignment="Stretch"
-                    IsHitTestVisible="False"
-                    Margin="16,0,16,14"
-                    Visibility="{Binding IsCaptionOverlayVisible, Converter={StaticResource BoolToVis}}">
-                <Border Background="#CC0D1017"
-                        BorderBrush="#33FFFFFF"
-                        BorderThickness="1"
-                        CornerRadius="6"
-                        Padding="12,6"
-                        HorizontalAlignment="Center"
-                        MaxWidth="720">
-                  <TextBlock TextWrapping="Wrap" TextAlignment="Center" FontSize="15" LineHeight="21">
-                    <Run Text="{Binding CaptionSpeakerPrefix}" Foreground="#72EFDD" FontWeight="SemiBold" />
-                    <Run Text="{Binding CaptionBeforeWord}" Foreground="#E6E9F0" />
-                    <Run Text="{Binding CaptionActiveWord}" Foreground="#111318" Background="#F9C74F" FontWeight="Bold" />
-                    <Run Text="{Binding CaptionAfterWord}" Foreground="#E6E9F0" />
-                  </TextBlock>
-                </Border>
+              <Grid IsHitTestVisible="False">
+                <!-- Debug overlay: face tracks in video pixels. Uniform scaling matches VLC's letterboxing. -->
+                <Viewbox Stretch="Uniform"
+                         Visibility="{Binding FaceCam.ShowTrackOverlay, Converter={StaticResource BoolToVis}}">
+                  <ItemsControl ItemsSource="{Binding FaceCam.OverlayItems}"
+                                Width="{Binding FaceCam.VideoWidth}"
+                                Height="{Binding FaceCam.VideoHeight}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <Canvas />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemContainerStyle>
+                      <Style TargetType="ContentPresenter">
+                        <Setter Property="Canvas.Left" Value="{Binding X}" />
+                        <Setter Property="Canvas.Top" Value="{Binding Y}" />
+                      </Style>
+                    </ItemsControl.ItemContainerStyle>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <StackPanel>
+                          <Border Width="{Binding Width}"
+                                  Height="{Binding Height}"
+                                  HorizontalAlignment="Left"
+                                  BorderBrush="#4CC9F0"
+                                  BorderThickness="3" />
+                          <Border Background="#CC0D1017" HorizontalAlignment="Left" Padding="6,2">
+                            <TextBlock Text="{Binding Label}" Foreground="#4CC9F0" FontSize="26" FontWeight="SemiBold" />
+                          </Border>
+                        </StackPanel>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </Viewbox>
+                <Grid VerticalAlignment="Bottom"
+                      HorizontalAlignment="Stretch"
+                      IsHitTestVisible="False"
+                      Margin="16,0,16,14"
+                      Visibility="{Binding IsCaptionOverlayVisible, Converter={StaticResource BoolToVis}}">
+                  <Border Background="#CC0D1017"
+                          BorderBrush="#33FFFFFF"
+                          BorderThickness="1"
+                          CornerRadius="6"
+                          Padding="12,6"
+                          HorizontalAlignment="Center"
+                          MaxWidth="720">
+                    <TextBlock TextWrapping="Wrap" TextAlignment="Center" FontSize="15" LineHeight="21">
+                      <Run Text="{Binding CaptionSpeakerPrefix}" Foreground="#72EFDD" FontWeight="SemiBold" />
+                      <Run Text="{Binding CaptionBeforeWord}" Foreground="#E6E9F0" />
+                      <Run Text="{Binding CaptionActiveWord}" Foreground="#111318" Background="#F9C74F" FontWeight="Bold" />
+                      <Run Text="{Binding CaptionAfterWord}" Foreground="#E6E9F0" />
+                    </TextBlock>
+                  </Border>
+                </Grid>
               </Grid>
             </vlc:VideoView>
 
@@ -246,11 +281,24 @@
                     Visibility="{Binding FaceCam.IsFaceCamVisible, Converter={StaticResource BoolToVis}}">
               <DockPanel>
                 <TextBlock DockPanel.Dock="Top"
-                           Text="Face Cam (subject)"
+                           Text="{Binding FaceCam.Title}"
                            Foreground="#C8D0DF"
                            FontSize="11"
                            FontWeight="SemiBold"
                            Margin="2,0,0,4" />
+                <UniformGrid DockPanel.Dock="Top"
+                             Columns="2"
+                             Margin="0,0,0,4"
+                             IsEnabled="{Binding FaceCam.HasFaceTracks}">
+                  <ToggleButton Content="Subject"
+                                Style="{StaticResource SpeedToggleButtonStyle}"
+                                IsChecked="{Binding FaceCam.IsSubjectMode, Mode=TwoWay}"
+                                ToolTip="Follow the subject's face" />
+                  <ToggleButton Content="Active speaker"
+                                Style="{StaticResource SpeedToggleButtonStyle}"
+                                IsChecked="{Binding FaceCam.IsActiveSpeakerMode, Mode=TwoWay}"
+                                ToolTip="Follow whoever is speaking (needs diarization)" />
+                </UniformGrid>
                 <TextBlock DockPanel.Dock="Bottom"
                            Text="{Binding FaceCam.StatusReadout}"
                            Foreground="#9AA4B8"
@@ -258,9 +306,18 @@
                            TextWrapping="Wrap"
                            Margin="2,4,2,0" />
                 <Border Background="#0A0C10" BorderBrush="#262B36" BorderThickness="1" CornerRadius="3">
-                  <Image Source="{Binding FaceCam.FrameImage}"
-                         Stretch="Uniform"
-                         RenderOptions.BitmapScalingMode="HighQuality" />
+                  <Grid>
+                    <Image Source="{Binding FaceCam.FrameImage}"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           Visibility="{Binding FaceCam.HasFaceAtCurrentTime, Converter={StaticResource BoolToVis}}" />
+                    <TextBlock Text="Speaker not on screen"
+                               Foreground="#9AA4B8"
+                               FontSize="12"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Visibility="{Binding FaceCam.IsPlaceholderVisible, Converter={StaticResource BoolToVis}}" />
+                  </Grid>
                 </Border>
               </DockPanel>
             </Border>
@@ -313,7 +370,15 @@
                               FontSize="11"
                               FontWeight="SemiBold"
                               Margin="0,0,8,0"
-                              ToolTip="Toggle zoomed subject Face Cam view" />
+                              ToolTip="Toggle zoomed Face Cam view" />
+                <ToggleButton Content="Face IDs"
+                              IsChecked="{Binding FaceCam.ShowTrackOverlay, Mode=TwoWay}"
+                              Visibility="{Binding FaceCam.HasFaceTracks, Converter={StaticResource BoolToVis}}"
+                              Padding="7,3"
+                              FontSize="11"
+                              FontWeight="SemiBold"
+                              Margin="0,0,8,0"
+                              ToolTip="Debug: show face track boxes with ids and linked speakers" />
                 <TextBlock Text="{Binding Player.TimeDisplay}"
                            VerticalAlignment="Center"
                            FontFamily="Consolas"

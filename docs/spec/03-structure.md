@@ -166,6 +166,8 @@ App             → Core, Media, Transcription, Diarization, Acoustics, Vision, 
 | `HeadPoseEstimator` | `Cv2.SolvePnP` with 6 canonical 3D points → yaw/pitch/roll. |
 | `GazeEstimator` | Approximate: head yaw/pitch + pupil offset within eye ROI (dark-blob centroid). Output labeled "approximate gaze shift". |
 | `VisionCueDetector` | Blink rate per 10 s window, head-motion variance, gaze-shift events vs baseline. |
+| `MultiFaceTracker` / `FaceSpeakerLinker` | Face tracks with stable ids; face↔speaker links from lip motion (reliable vs hint). |
+| `ActiveSpeakerTimeline` | Which face belongs to the current speaker over time, or none; used by Face Cam. |
 | `VisionAnalyzer : IVisionAnalyzer` | Orchestration; frame-level skipped when no face. |
 
 **VeritasCue.Llm**

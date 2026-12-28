@@ -962,6 +962,17 @@ public static class Program
                             $"    Track: {track.TrackId} | visible={track.VisibleSec:0.0}s | best={track.BestSpeakerId ?? "none"} r={track.BestCorrelation:0.0000} | second r={track.SecondCorrelation:0.0000} | chunkWin={track.ChunkWinRate:P0} of {track.ChunkCount}"));
                     }
 
+                    if (r.Analysis.FaceTracks is { Count: > 0 } faceTracks)
+                    {
+                        IReadOnlyList<ActiveFaceSpan> spans = ActiveSpeakerTimeline.Build(
+                            faceTracks, r.FaceSpeakerLinks ?? [], speakerTurns ?? [], r.DurationSec).Spans;
+                        string shares = string.Join(" ", spans
+                            .GroupBy(s => $"{s.TrackId ?? "none"}/{s.Basis}")
+                            .OrderBy(g => g.Key, StringComparer.Ordinal)
+                            .Select(g => FormattableString.Invariant($"{g.Key}={g.Sum(s => s.EndSec - s.StartSec):0.0}s")));
+                        Console.WriteLine($"    ActiveSpeaker: {shares} | spans={spans.Count}");
+                    }
+
                     if (r.FaceSpeakerLinks is { Count: > 0 })
                     {
                         foreach (FaceSpeakerLink link in r.FaceSpeakerLinks)

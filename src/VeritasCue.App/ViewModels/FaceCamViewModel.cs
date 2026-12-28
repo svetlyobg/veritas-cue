@@ -6,11 +6,21 @@ using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using OpenCvSharp;
 using VeritasCue.Core.Models;
+using VeritasCue.Vision;
 
 namespace VeritasCue.App.ViewModels;
 
+public enum FaceCamMode
+{
+    Subject,
+    ActiveSpeaker,
+}
+
+/// <summary>One face track box in video pixels, for the debug overlay.</summary>
+public sealed record FaceTrackOverlayItem(double X, double Y, double Width, double Height, string Label);
+
 /// <summary>
-/// Renders a zoomed, 0.5 s-smoothed crop of the subject's face from OpenCV frames into a separate WPF
+/// Renders a zoomed, 0.5 s-smoothed crop of the subject's (or currently speaking person's) face from OpenCV frames into a separate WPF
 /// <see cref="BitmapSource"/> (outside LibVLC), with simple neutral markers for blink, approximate gaze,
 /// and head pose (SPEC §7 M8, §8).
 /// </summary>
@@ -34,7 +44,58 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
     [ObservableProperty] private BitmapSource? _frameImage;
     [ObservableProperty] private string _statusReadout = string.Empty;
 
-    public bool IsFaceCamVisible => ShowFaceCam && HasVisionData && HasFaceAtCurrentTime;
+    [ObservableProperty] private FaceCamMode _mode = FaceCamMode.Subject;
+    [ObservableProperty] private bool _hasFaceTracks;
+    [ObservableProperty] private bool _showTrackOverlay;
+    [ObservableProperty] private IReadOnlyList<FaceTrackOverlayItem> _overlayItems = [];
+    [ObservableProperty] private double _videoWidth = 1920;
+    [ObservableProperty] private double _videoHeight = 1080;
+
+    private IReadOnlyList<FaceTrackInfo> _tracks = [];
+    private Dictionary<string, IReadOnlyList<VisionSample>> _samplesByTrack = [];
+    private Dictionary<string, string> _speakerByTrack = [];
+    private IReadOnlyDictionary<string, string?> _speakerLabels = new Dictionary<string, string?>();
+    private ActiveSpeakerTimeline? _activeSpeaker;
+    private string? _shownTrackId;
+    private double _currentTimeSec;
+
+    public bool IsFaceCamVisible => ShowFaceCam && HasVisionData && (HasFaceAtCurrentTime || Mode == FaceCamMode.ActiveSpeaker);
+
+    /// <summary>In active-speaker mode an unknown speaker is shown as "not on screen", never as a guessed face.</summary>
+    public bool IsPlaceholderVisible => Mode == FaceCamMode.ActiveSpeaker && !HasFaceAtCurrentTime;
+
+    public string Title => Mode == FaceCamMode.ActiveSpeaker ? "Face Cam (active speaker)" : "Face Cam (subject)";
+
+    public bool IsSubjectMode
+    {
+        get => Mode == FaceCamMode.Subject;
+        set => Mode = value ? FaceCamMode.Subject : FaceCamMode.ActiveSpeaker;
+    }
+
+    public bool IsActiveSpeakerMode
+    {
+        get => Mode == FaceCamMode.ActiveSpeaker;
+        set => Mode = value ? FaceCamMode.ActiveSpeaker : FaceCamMode.Subject;
+    }
+
+    partial void OnModeChanged(FaceCamMode value)
+    {
+        OnPropertyChanged(nameof(IsSubjectMode));
+        OnPropertyChanged(nameof(IsActiveSpeakerMode));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(IsFaceCamVisible));
+        OnPropertyChanged(nameof(IsPlaceholderVisible));
+        FrameImage = null;
+        UpdateAtTime(_currentTimeSec);
+    }
+
+    partial void OnShowTrackOverlayChanged(bool value) => UpdateOverlay(_currentTimeSec);
+
+    public void UpdateSpeakerLabels(IReadOnlyDictionary<string, string?> labels)
+    {
+        _speakerLabels = labels;
+        UpdateAtTime(_currentTimeSec);
+    }
 
     partial void OnShowFaceCamChanged(bool value)
     {
@@ -46,7 +107,11 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
     }
 
     partial void OnHasVisionDataChanged(bool value) => OnPropertyChanged(nameof(IsFaceCamVisible));
-    partial void OnHasFaceAtCurrentTimeChanged(bool value) => OnPropertyChanged(nameof(IsFaceCamVisible));
+    partial void OnHasFaceAtCurrentTimeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsFaceCamVisible));
+        OnPropertyChanged(nameof(IsPlaceholderVisible));
+    }
 
     public void LoadFromReport(AnalysisReport report)
     {
@@ -57,6 +122,33 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
             : null;
 
         IReadOnlyList<VisionSample> samples = report.Vision?.Samples ?? [];
+        _tracks = report.Vision?.FaceTracks ?? [];
+        IReadOnlyList<FaceSpeakerLink> links = report.Vision?.FaceSpeakerLinks ?? [];
+        _samplesByTrack = _tracks.ToDictionary(
+            t => t.TrackId,
+            t => (IReadOnlyList<VisionSample>)t.Samples
+                .Select(s => new VisionSample(s.TimeSec, true, null, null, null, null, null, null, s.Box))
+                .ToList(),
+            StringComparer.Ordinal);
+        _speakerByTrack = links
+            .Where(l => l.IsReliable)
+            .GroupBy(l => l.TrackId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().SpeakerId, StringComparer.Ordinal);
+        _speakerLabels = (report.Diarization?.Speakers ?? [])
+            .ToDictionary(s => s.Id, s => s.Label, StringComparer.Ordinal);
+        _activeSpeaker = _tracks.Count > 0
+            ? ActiveSpeakerTimeline.Build(_tracks, links, report.Diarization?.Turns ?? [], report.Probe.DurationSec)
+            : null;
+        VideoWidth = report.Probe.Width is > 0 ? report.Probe.Width.Value : 1920;
+        VideoHeight = report.Probe.Height is > 0 ? report.Probe.Height.Value : 1080;
+        HasFaceTracks = _tracks.Count > 0;
+        _currentTimeSec = 0.0;
+        _shownTrackId = null;
+        if (!HasFaceTracks)
+        {
+            Mode = FaceCamMode.Subject;
+        }
+
         bool hasAnyFace = videoPath is not null && samples.Any(s => s.FaceFound && s.FaceBox is not null);
 
         lock (_captureLock)
@@ -76,21 +168,29 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
         FrameImage = null;
         StatusReadout = string.Empty;
 
-        if (hasAnyFace)
-        {
-            UpdateAtTime(0.0);
-        }
+        UpdateAtTime(0.0);
     }
 
     public void UpdateAtTime(double timeSec)
     {
+        _currentTimeSec = timeSec;
+        UpdateOverlay(timeSec);
+
         if (_disposed || !HasVisionData || _samples.Count == 0)
         {
             HasFaceAtCurrentTime = false;
             return;
         }
 
-        VisionSample? nearest = FindNearestSample(_samples, timeSec, maxDistanceSec: 0.45);
+        ActiveFaceSpan? active = Mode == FaceCamMode.ActiveSpeaker ? _activeSpeaker?.At(timeSec) : null;
+        if (active?.TrackId != _shownTrackId)
+        {
+            // Never leave the previous person's picture up while the new crop is being decoded.
+            _shownTrackId = active?.TrackId;
+            FrameImage = null;
+        }
+
+        VisionSample? nearest = FindNearestSample(SamplesFor(timeSec), timeSec, maxDistanceSec: 0.45);
         if (nearest is null || !nearest.FaceFound || nearest.FaceBox is null)
         {
             HasFaceAtCurrentTime = false;
@@ -99,7 +199,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
         }
 
         HasFaceAtCurrentTime = true;
-        StatusReadout = FormatNeutralReadout(nearest);
+        StatusReadout = active?.TrackId is not null ? FormatActiveReadout(active) : FormatNeutralReadout(nearest);
 
         if (!ShowFaceCam)
         {
@@ -109,6 +209,61 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
 
         RequestFrameAt(timeSec);
     }
+
+    /// <summary>Samples of the face to show at a given time: the subject, or whoever is speaking then.</summary>
+    private IReadOnlyList<VisionSample> SamplesFor(double timeSec)
+    {
+        if (Mode == FaceCamMode.Subject)
+        {
+            return _samples;
+        }
+
+        return _activeSpeaker?.At(timeSec)?.TrackId is string trackId &&
+               _samplesByTrack.TryGetValue(trackId, out IReadOnlyList<VisionSample>? samples)
+            ? samples
+            : [];
+    }
+
+    private void UpdateOverlay(double timeSec)
+    {
+        if (!ShowTrackOverlay)
+        {
+            OverlayItems = [];
+            return;
+        }
+
+        var items = new List<FaceTrackOverlayItem>(_tracks.Count);
+        foreach (FaceTrackInfo track in _tracks)
+        {
+            if (ActiveSpeakerTimeline.FindSample(track, timeSec) is { } sample)
+            {
+                items.Add(new FaceTrackOverlayItem(
+                    sample.Box.X,
+                    sample.Box.Y,
+                    sample.Box.Width,
+                    sample.Box.Height,
+                    $"{track.TrackId} → {SpeakerName(track.TrackId) ?? "—"}"));
+            }
+        }
+
+        OverlayItems = items;
+    }
+
+    private string? SpeakerName(string trackId)
+    {
+        if (!_speakerByTrack.TryGetValue(trackId, out string? speakerId))
+        {
+            return null;
+        }
+
+        return _speakerLabels.TryGetValue(speakerId, out string? label) && !string.IsNullOrWhiteSpace(label)
+            ? label.Trim()
+            : speakerId;
+    }
+
+    private string FormatActiveReadout(ActiveFaceSpan active) => active.Basis == ActiveFaceBasis.SpeakerLink
+        ? $"{SpeakerName(active.TrackId!)} · {active.TrackId}"
+        : $"{active.TrackId} · by lip motion only";
 
     /// <summary>
     /// Computes the subject face crop box smoothed over the trailing <paramref name="windowSec"/> window (default 0.5 s).
@@ -219,12 +374,15 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
                         break;
                     }
 
+                    FaceCamMode mode = Mode;
+                    string? trackId = mode == FaceCamMode.ActiveSpeaker ? _activeSpeaker?.At(targetTime)?.TrackId : null;
                     BitmapSource? bmp = RenderFaceCropFrame(targetTime);
                     if (bmp is not null && !_disposed)
                     {
                         dispatcher?.BeginInvoke(() =>
                         {
-                            if (!_disposed)
+                            // Drop a crop that finished after the shown person changed.
+                            if (!_disposed && mode == Mode && trackId == _shownTrackId)
                             {
                                 FrameImage = bmp;
                             }
@@ -249,7 +407,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
 
     private BitmapSource? RenderFaceCropFrame(double timeSec)
     {
-        IReadOnlyList<VisionSample> samples = _samples;
+        IReadOnlyList<VisionSample> samples = SamplesFor(timeSec);
         FaceBox? smoothed = ComputeSmoothedFaceBox(samples, timeSec);
         VisionSample? sample = FindNearestSample(samples, timeSec, maxDistanceSec: 0.45);
         if (smoothed is null || sample is null || !sample.FaceFound)
