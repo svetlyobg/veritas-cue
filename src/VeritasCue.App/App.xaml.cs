@@ -9,6 +9,7 @@ using VeritasCue.Acoustics;
 using VeritasCue.App.Services;
 using VeritasCue.App.ViewModels;
 using VeritasCue.App.Views;
+using VeritasCue.Core.Abstractions;
 using VeritasCue.Core.Fusion;
 using VeritasCue.Core.Pipeline;
 using VeritasCue.Core.Settings;
@@ -104,6 +105,15 @@ public partial class App : Application
             ShellWindow shell = _host.Services.GetRequiredService<ShellWindow>();
             MainWindow = shell;
             shell.Show();
+
+            IToolLocator locator = _host.Services.GetRequiredService<IToolLocator>();
+            string whisperModel = _host.Services.GetRequiredService<SettingsStore>().Load().WhisperModel;
+            IReadOnlyList<MissingComponent> missing = SetupCheck.FindMissing(locator, whisperModel);
+            if (missing.Any(m => m.Required))
+            {
+                Log.Warning("Missing components: {Missing}", string.Join(", ", missing.Select(m => m.Name)));
+                new SetupWindow(locator, whisperModel) { Owner = shell }.ShowDialog();
+            }
         }
         catch (Exception ex)
         {

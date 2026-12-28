@@ -1,0 +1,31 @@
+<Window x:Class="VeritasCue.App.Views.SetupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Setup needed — veritas-cue"
+        Width="560"
+        SizeToContent="Height"
+        Background="#181B22"
+        Foreground="#E6E9F0"
+        FontFamily="Segoe UI Variable, Segoe UI"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize">
+  <StackPanel Margin="18">
+    <TextBlock x:Name="HeadingText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
+    <TextBlock x:Name="DetailText" Foreground="#A0A8B8" TextWrapping="Wrap" Margin="0,0,0,10" />
+    <Border x:Name="MissingPanel" Background="#14161B" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,0,0,10">
+      <ItemsControl x:Name="MissingList" Focusable="False">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <TextBlock Text="{Binding}" Foreground="#E6E9F0" TextWrapping="Wrap" Margin="0,2" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Border>
+    <TextBlock x:Name="StatusText" Foreground="#E0B050" TextWrapping="Wrap" Margin="0,0,0,10" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button x:Name="CheckButton" Content="Check again" Click="OnCheckClick" Padding="14,5" Margin="0,0,8,0" />
+      <Button x:Name="CloseButton" Content="Not now" IsCancel="True" Padding="14,5" Margin="0,0,8,0" />
+      <Button x:Name="RunButton" Content="Run setup.ps1" IsDefault="True" Click="OnRunClick" Background="#2D6CDF" Foreground="White" Padding="16,5" />
+    </StackPanel>
+  </StackPanel>
+</Window>
