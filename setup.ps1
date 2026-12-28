@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [ValidateSet('large-v3-turbo-q5_0', 'large-v3-turbo', 'medium')]
@@ -7,18 +7,41 @@ param(
     [switch]$SkipDiarization,
     [switch]$SkipYtDlp,
     [switch]$Force,
-    [string]$ToolsDir = (Join-Path $PSScriptRoot 'tools'),
-    [string]$ModelsDir = (Join-Path $PSScriptRoot 'models')
+    [switch]$Pause,
+    [string]$ToolsDir,
+    [string]$ModelsDir
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$manifestPath = Join-Path $PSScriptRoot 'tools' 'manifest.json'
-if (-not (Test-Path -LiteralPath $manifestPath)) {
-    Write-Error "Manifest not found at: $manifestPath"
+# -Pause keeps the console window open at the end (used when the app starts this script).
+function Wait-BeforeClose {
+    if ($Pause) {
+        Read-Host "Press Enter to close this window" | Out-Null
+    }
+}
+
+trap {
+    Write-Host "Setup failed: $($_.Exception.Message)" -ForegroundColor Red
+    Wait-BeforeClose
     exit 1
+}
+
+# Windows PowerShell 5.1 may not offer TLS 1.2 by default.
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    [Net.ServicePointManager]::SecurityProtocol =
+        [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
+
+# Set here because $PSScriptRoot is empty in parameter defaults on Windows PowerShell 5.1.
+if (-not $ToolsDir) { $ToolsDir = Join-Path $PSScriptRoot 'tools' }
+if (-not $ModelsDir) { $ModelsDir = Join-Path $PSScriptRoot 'models' }
+
+$manifestPath = Join-Path $PSScriptRoot 'tools/manifest.json'
+if (-not (Test-Path -LiteralPath $manifestPath)) {
+    throw "Manifest not found at: $manifestPath"
 }
 
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
@@ -164,6 +187,8 @@ function Add-ToolCheck {
         return [PSCustomObject]@{ Component = $Name; Status = 'MISSING'; Info = $ExePath }
     }
 
+    # Windows PowerShell 5.1 turns native stderr output into errors.
+    $ErrorActionPreference = 'Continue'
     try {
         $global:LASTEXITCODE = 0
         $allOutput = & $ExePath @VersionArgs 2>&1
@@ -218,9 +243,9 @@ foreach ($entry in $selectedEntries | Where-Object { $_.group -in @('whisper', '
 $checks | Format-Table -AutoSize
 
 if ($failed) {
-    Write-Error "One or more self-checks failed."
-    exit 1
+    throw "One or more self-checks failed."
 }
 
 Write-Host "Setup complete."
+Wait-BeforeClose
 exit 0

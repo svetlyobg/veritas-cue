@@ -59,7 +59,7 @@ Rules:
 - Uses `Invoke-WebRequest -UseBasicParsing`, `$ProgressPreference='SilentlyContinue'`, `Expand-Archive` to a temp dir then copies only the needed exe.
 - Idempotent: skips files that exist unless `-Force`.
 - Ends with a self-check: `ffmpeg -version`, `yt-dlp --version`, `deno --version`, file sizes of models; prints a table; exit code ≠ 0 on any failure.
-- Requires PowerShell 7+ (`#Requires -Version 7.2`).
+- Runs on Windows PowerShell 5.1 and PowerShell 7 (`#Requires -Version 5.1`), because the app falls back to `powershell.exe` when `pwsh` is not installed. `-Pause` keeps the console open at the end (used by the app).
 
 Licensing note for releases: ffmpeg GPL build and models are **not** redistributed in the release zip; users run `setup.ps1`. LibVLC (LGPL, dynamically loaded), OpenCV (Apache‑2.0), whisper.cpp (MIT) ship via NuGet runtime packages. Add `THIRD-PARTY-NOTICES.md`.
 
