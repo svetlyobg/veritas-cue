@@ -26,8 +26,20 @@ A local-first desktop analysis tool that processes video files and YouTube URLs 
 
 Full technical specification: [`docs/SPEC.md`](docs/SPEC.md).
 
-## Setup & Prerequisites
-External binaries and model weights are excluded from Git. Run `./setup.ps1` (PowerShell 7.2+) to fetch them, or place them manually in the corresponding folders before running:
+## Install (Windows 10/11, x64)
+1. Download `veritas-cue-<version>-win-x64.zip` from [Releases](https://github.com/svetlyobg/veritas-cue/releases) and extract it to a folder you can write to (not `Program Files`). No .NET installation is needed.
+2. Start `VeritasCue.App.exe`. On the first run the app lists the missing tools and models; **Run setup.ps1** downloads them (about 1 GB). You can also run the script yourself:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\setup.ps1
+   ```
+3. The command-line tool is in the same folder: `.\vcue.exe doctor` checks the installation, `.\vcue.exe --help` lists the commands.
+
+The files are not code-signed, so Windows SmartScreen may show a warning. To check the download, compare `Get-FileHash <zip>` with the `.sha256` file from the release.
+
+Transcription uses the graphics card through Vulkan when possible (NVIDIA, AMD or Intel) and falls back to the CPU. The device can be changed in Settings. CUDA is not in the package; build from source with `-p:WhisperGpu=Cuda12` if you need it.
+
+## Tools & Models
+External binaries and model weights are excluded from Git and from the release zip. Run `./setup.ps1` (Windows PowerShell 5.1 or PowerShell 7) to fetch them, or place them manually in the corresponding folders:
 
 1. **FFmpeg, yt-dlp & Deno:** Download `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe` and `deno.exe` into `tools/`. Deno is required by `yt-dlp` for YouTube downloads.
 2. **Whisper Model:** Download `ggml-large-v3-turbo-q5_0.bin` (~575 MB, recommended default for Bulgarian and English) into `models/whisper/`.
@@ -50,6 +62,12 @@ Run the desktop app:
 ```powershell
 dotnet run --project src/VeritasCue.App
 ```
+
+Build the release zip (CPU + Vulkan) into `publish/`; needs PowerShell 7.2+:
+```powershell
+./build/package.ps1 -Version 0.1.0
+```
+Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which builds, tests, packages and creates the GitHub Release.
 
 ## License
 MIT — see [LICENSE](LICENSE). Third-party components are listed in `THIRD-PARTY-NOTICES.md`.

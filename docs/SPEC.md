@@ -14,6 +14,6 @@ The specification is split by section so agents read only what a task needs. Fol
 | [`spec/05-llm.md`](spec/05-llm.md) | §5 system prompt, pass B/C prompts, validation, models | LLM work (M6) |
 | [`spec/06-edge-cases.md`](spec/06-edge-cases.md) | §6 errors, media, yt-dlp, UTF-8, language, acoustics, speakers, LLM, vision, cancellation | Any service implementation |
 | [`spec/07-milestones.md`](spec/07-milestones.md) | §7 open milestones (M9 →) | Starting a milestone |
-| [`spec/done.md`](spec/done.md) | Completed M0–M8 (incl. M3.5, M7.1, M7.5) | Only for history |
+| [`spec/done.md`](spec/done.md) | Completed M0–M8 (incl. M3.5, M7.1, M7.5) and M10 | Only for history |
 
-Typical reading set per milestone: M9 → 00, 03, 06, 07 · M10 → 00, 02, 07.
+Typical reading set per milestone: M9 → 00, 03, 06, 07.

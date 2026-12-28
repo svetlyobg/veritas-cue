@@ -164,3 +164,10 @@ This file records technical decisions and spike verification results referenced 
     - `en-multiple.mp4`: `0 → 0`; the wrong `F3 -> S2` has `1` transition.
     - `Two-cut.mp4`: `0 → 0`; no candidate has more than `1` agreeing transition.
   - The `4` / `70 %` limits were chosen before measuring and are checked on these three clips only.
+- [x] **M10 Packaging — One Zip with CPU and Vulkan Whisper (2026-12-28):**
+  - **Side-by-side runtimes work:** `Whisper.net.Runtime` lands in `runtimes/win-x64/` and `Whisper.net.Runtime.Vulkan` in `runtimes/vulkan/win-x64/`, so both ship in one package. From the unzipped package, `--device auto` loads Vulkan and `--device cpu` loads CPU. The existing Auto order (Cuda12, Cuda, Vulkan, Cpu) is kept: the CUDA libraries are not in the package, so Auto means Vulkan, then CPU.
+  - **Check (10.8 s synthetic speech clip, GTX 1070 host, model load included):** Vulkan `2.7–5.4 s`, CPU `19.1 s`, same segment and word counts.
+  - **Shared folder:** Cli and App are published separately and the App is copied last, because the desktop runtime has full versions of files such as `WindowsBase.dll` that the plain runtime only has as facades.
+  - **Size:** natives for other platforms (Linux, macOS, x86, ARM64) are removed: `303.9 → 180.3 MB` zipped, `1,663 → 795` files, `425.3 MB` unpacked.
+  - **`setup.ps1` now runs on Windows PowerShell 5.1:** the first-run dialog falls back to `powershell.exe` when `pwsh` is absent, which the former `#Requires -Version 7.2` would have refused.
+  - **Model licenses:** the source repository of `lbfmodel.yaml` states no license (the earlier "BSD-style" note was not supported by it). It is only downloaded by `setup.ps1`, never redistributed.
