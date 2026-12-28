@@ -150,3 +150,9 @@ This file records technical decisions and spike verification results referenced 
     - After: `56 s` (RTF `0.19×`), 0 reliable links, 2 hints, `SubjectUncertain` kept.
     - Tracks (best r / second r / visible / chunk wins): `F1` `0.01 / -0.03 / 300.0 s / 0 of 2`; `F2` `0.19 / -0.17 / 300.0 s / 2 of 2`; `F3` `0.45 / -0.47 / 300.0 s / 1 of 1`; `F4` `0.10 / -0.11 / 298.8 s / 0 of 1`.
     - Active-speaker mode: a face for `80 s` of `300 s` (lip motion only), placeholder otherwise. Whether those faces are right has not been checked against the video.
+- [x] **M9.4 follow-up — Shot Cuts End Face Tracks (2026-12-28):**
+  - **Finding:** in `samples/Two-cut.mp4` one track (`F3`, `102 s`) ran through the transitions at about `17.3 s`, `17.8 s` and `110.9 s` (largest box jump `148 px`). This supersedes the "track ids are not reset at scene cuts" limitation above.
+  - **Detector:** `ShotCutDetector` compares consecutive decoded frames (4×4 grid, earth mover's distance of B/G/R values). A cut scores `>= 0.10` and `>= 3×` the recent average. Hard cuts scored `0.11–0.67`; the highest score in `bg.mp4` (no cuts reported) was `0.079`. A transition lasting several frames can be reported as more than one cut.
+  - **Effect of a cut:** all face tracks end and get new ids, the subject heuristic forgets its last position, and Face Cam smoothing, lookup and overlay never use samples from the other shot. One speaker may now be linked to several tracks, provided they never overlap in time. Cut times are stored as `shotCuts` in `vision.json`.
+  - **Benchmark (`--link-speakers`, before → after):** `Two-cut.mp4` `7 → 8` tracks, `12` cuts, `17 → 20 s`; `en-multiple.mp4` `4 → 4` tracks, `0` cuts, `56 → 63 s`. Reliable links stay `0` in both.
+  - **Not explained by cuts:** after splitting, the main `Two-cut.mp4` track still covers `95 s` without a cut and still matches neither speaker (`r = 0.05`).

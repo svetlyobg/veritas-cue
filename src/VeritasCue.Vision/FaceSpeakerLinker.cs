@@ -72,6 +72,13 @@ public sealed class MultiFaceTracker
 
     private readonly List<TrackState> _tracks = [];
     private int _nextTrackNumber = 1;
+    private int _firstOpenTrack;
+
+    /// <summary>
+    /// Closes every track, e.g. at a shot cut: a face at the same place in the next shot may be another
+    /// person, so it always gets a new id.
+    /// </summary>
+    public void EndAllTracks() => _firstOpenTrack = _tracks.Count;
 
     public IReadOnlyList<(string TrackId, DetectedFace Face)> MatchFrame(
         IReadOnlyList<DetectedFace> faces,
@@ -88,7 +95,7 @@ public sealed class MultiFaceTracker
 
         // Score all (activeTrack, face) candidate pairs and assign greedily by highest affinity.
         var candidates = new List<(int TrackIdx, int FaceIdx, double Score)>();
-        for (int ti = 0; ti < _tracks.Count; ti++)
+        for (int ti = _firstOpenTrack; ti < _tracks.Count; ti++)
         {
             TrackState trk = _tracks[ti];
             if (timeSec - trk.LastSeenSec > MaxTrackGapSec)
@@ -436,18 +443,26 @@ public static class FaceSpeakerLinker
             scores.Add(new FaceTrackScore(track, best, bestR, secondR, bestN, wins, chunks));
         }
 
-        // One-to-one greedy assignment: reliable evidence first, then highest correlation.
-        var assignedSpeakers = new HashSet<string>(StringComparer.Ordinal);
+        // Greedy assignment: reliable evidence first, then highest correlation. A speaker can have several
+        // tracks (one per shot), but never two that are on screen at the same time.
+        var assignedTracks = new Dictionary<string, List<FaceTrack>>(StringComparer.Ordinal);
         var links = new List<FaceSpeakerLink>();
         foreach (FaceTrackScore s in scores
                      .Where(s => s.Correlation >= HintCorrelation && s.Margin >= HintMargin)
                      .OrderByDescending(s => s.IsReliable)
                      .ThenByDescending(s => s.Correlation))
         {
-            if (!assignedSpeakers.Add(s.SpeakerId))
+            if (!assignedTracks.TryGetValue(s.SpeakerId, out List<FaceTrack>? own))
+            {
+                assignedTracks[s.SpeakerId] = own = [];
+            }
+
+            if (own.Any(t => OverlapInTime(t, s.Track)))
             {
                 continue;
             }
+
+            own.Add(s.Track);
 
             links.Add(new FaceSpeakerLink(
                 TrackId: s.Track.TrackId,
@@ -463,6 +478,17 @@ public static class FaceSpeakerLinker
 
         return new FaceSpeakerLinkingResult(tracks.Count, links, tracksById, scores, activityById);
     }
+
+    private static bool OverlapInTime(FaceTrack a, FaceTrack b)
+    {
+        (double startA, double endA) = TimeSpanOf(a);
+        (double startB, double endB) = TimeSpanOf(b);
+        return startA <= endB && startB <= endA;
+    }
+
+    private static (double Start, double End) TimeSpanOf(FaceTrack track) => track.DenseSamples is { Count: > 0 } dense
+        ? (dense[0].TimeSec, dense[^1].TimeSec)
+        : (track.Observations[0].TimeSec, track.Observations[^1].TimeSec);
 
     /// <summary>
     /// Counts 30 s chunks in which <paramref name="trackId"/> has the highest correlation with

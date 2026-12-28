@@ -948,6 +948,7 @@ public static class Program
                     $"  FaceCoverage: {r.Analysis.FaceCoverage:0.000} | Faces/frame (0/1/2/3+): {r.Faces0Count}/{r.Faces1Count}/{r.Faces2Count}/{r.Faces3PlusCount}"));
                 Console.WriteLine(FormattableString.Invariant(
                     $"  MedianFaceBox: {boxStr} | SubjectFaceHeight: {subjHeightStr} | MedianScore: {scoreStr} | Cues: {r.Analysis.Cues.Count}"));
+                Console.WriteLine($"  ShotCuts: {r.Analysis.ShotCuts?.Count ?? 0}");
                 Console.WriteLine($"  EAR: {earStr} | Threshold: {thrStr}");
                 Console.WriteLine($"  QualityFlags: [{flagsStr}]");
                 Console.WriteLine($"  QualityNotes: {notesStr}");
@@ -965,7 +966,7 @@ public static class Program
                     if (r.Analysis.FaceTracks is { Count: > 0 } faceTracks)
                     {
                         IReadOnlyList<ActiveFaceSpan> spans = ActiveSpeakerTimeline.Build(
-                            faceTracks, r.FaceSpeakerLinks ?? [], speakerTurns ?? [], r.DurationSec).Spans;
+                            faceTracks, r.FaceSpeakerLinks ?? [], speakerTurns ?? [], r.DurationSec, r.Analysis.ShotCuts).Spans;
                         string shares = string.Join(" ", spans
                             .GroupBy(s => $"{s.TrackId ?? "none"}/{s.Basis}")
                             .OrderBy(g => g.Key, StringComparer.Ordinal)

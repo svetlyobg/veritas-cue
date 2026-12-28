@@ -114,7 +114,8 @@ public sealed record VisionAnalysis(
     double? BlinkSampleFps = null,
     int FaceTrackCount = 0,
     IReadOnlyList<FaceSpeakerLink>? FaceSpeakerLinks = null,
-    IReadOnlyList<FaceTrackInfo>? FaceTracks = null);
+    IReadOnlyList<FaceTrackInfo>? FaceTracks = null,
+    IReadOnlyList<double>? ShotCuts = null);
 
 public sealed record Evidence(
     string? SegmentId,

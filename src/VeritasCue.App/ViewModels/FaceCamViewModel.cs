@@ -55,6 +55,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
     private Dictionary<string, IReadOnlyList<VisionSample>> _samplesByTrack = [];
     private Dictionary<string, string> _speakerByTrack = [];
     private IReadOnlyDictionary<string, string?> _speakerLabels = new Dictionary<string, string?>();
+    private IReadOnlyList<double> _shotCuts = [];
     private ActiveSpeakerTimeline? _activeSpeaker;
     private string? _shownTrackId;
     private double _currentTimeSec;
@@ -123,6 +124,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
 
         IReadOnlyList<VisionSample> samples = report.Vision?.Samples ?? [];
         _tracks = report.Vision?.FaceTracks ?? [];
+        _shotCuts = report.Vision?.ShotCuts ?? [];
         IReadOnlyList<FaceSpeakerLink> links = report.Vision?.FaceSpeakerLinks ?? [];
         _samplesByTrack = _tracks.ToDictionary(
             t => t.TrackId,
@@ -137,7 +139,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
         _speakerLabels = (report.Diarization?.Speakers ?? [])
             .ToDictionary(s => s.Id, s => s.Label, StringComparer.Ordinal);
         _activeSpeaker = _tracks.Count > 0
-            ? ActiveSpeakerTimeline.Build(_tracks, links, report.Diarization?.Turns ?? [], report.Probe.DurationSec)
+            ? ActiveSpeakerTimeline.Build(_tracks, links, report.Diarization?.Turns ?? [], report.Probe.DurationSec, _shotCuts)
             : null;
         VideoWidth = report.Probe.Width is > 0 ? report.Probe.Width.Value : 1920;
         VideoHeight = report.Probe.Height is > 0 ? report.Probe.Height.Value : 1080;
@@ -190,7 +192,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
             FrameImage = null;
         }
 
-        VisionSample? nearest = FindNearestSample(SamplesFor(timeSec), timeSec, maxDistanceSec: 0.45);
+        VisionSample? nearest = FindNearestSample(SamplesFor(timeSec), timeSec, maxDistanceSec: 0.45, _shotCuts);
         if (nearest is null || !nearest.FaceFound || nearest.FaceBox is null)
         {
             HasFaceAtCurrentTime = false;
@@ -235,7 +237,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
         var items = new List<FaceTrackOverlayItem>(_tracks.Count);
         foreach (FaceTrackInfo track in _tracks)
         {
-            if (ActiveSpeakerTimeline.FindSample(track, timeSec) is { } sample)
+            if (ActiveSpeakerTimeline.FindSample(track, timeSec, _shotCuts) is { } sample)
             {
                 items.Add(new FaceTrackOverlayItem(
                     sample.Box.X,
@@ -271,7 +273,8 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
     public static FaceBox? ComputeSmoothedFaceBox(
         IReadOnlyList<VisionSample> samples,
         double timeSec,
-        double windowSec = SmoothingWindowSec)
+        double windowSec = SmoothingWindowSec,
+        IReadOnlyList<double>? shotCuts = null)
     {
         if (samples.Count == 0)
         {
@@ -294,7 +297,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
         for (int i = idx; i >= 0; i--)
         {
             VisionSample s = samples[i];
-            if (s.TimeSec < winStart)
+            if (s.TimeSec < winStart || !ShotCutDetector.IsSameShot(shotCuts, s.TimeSec, timeSec))
             {
                 break;
             }
@@ -315,7 +318,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
 
         if (totalWeight <= 0.0)
         {
-            VisionSample? nearest = FindNearestSample(samples, timeSec, maxDistanceSec: 0.45);
+            VisionSample? nearest = FindNearestSample(samples, timeSec, maxDistanceSec: 0.45, shotCuts);
             return nearest?.FaceBox;
         }
 
@@ -329,7 +332,8 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
     public static VisionSample? FindNearestSample(
         IReadOnlyList<VisionSample> samples,
         double timeSec,
-        double maxDistanceSec = 0.45)
+        double maxDistanceSec = 0.45,
+        IReadOnlyList<double>? shotCuts = null)
     {
         if (samples.Count == 0)
         {
@@ -343,7 +347,7 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
         for (int candidate = Math.Max(0, idx); candidate <= Math.Min(samples.Count - 1, idx + 1); candidate++)
         {
             double dist = Math.Abs(samples[candidate].TimeSec - timeSec);
-            if (dist < bestDist)
+            if (dist < bestDist && ShotCutDetector.IsSameShot(shotCuts, samples[candidate].TimeSec, timeSec))
             {
                 bestDist = dist;
                 best = samples[candidate];
@@ -408,8 +412,8 @@ public sealed partial class FaceCamViewModel : ObservableObject, IDisposable
     private BitmapSource? RenderFaceCropFrame(double timeSec)
     {
         IReadOnlyList<VisionSample> samples = SamplesFor(timeSec);
-        FaceBox? smoothed = ComputeSmoothedFaceBox(samples, timeSec);
-        VisionSample? sample = FindNearestSample(samples, timeSec, maxDistanceSec: 0.45);
+        FaceBox? smoothed = ComputeSmoothedFaceBox(samples, timeSec, shotCuts: _shotCuts);
+        VisionSample? sample = FindNearestSample(samples, timeSec, maxDistanceSec: 0.45, _shotCuts);
         if (smoothed is null || sample is null || !sample.FaceFound)
         {
             return null;

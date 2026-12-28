@@ -1237,6 +1237,16 @@
             ]
           },
           "default": null
+        },
+        "shotCuts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "default": null
         }
       },
       "required": [

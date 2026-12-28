@@ -30,6 +30,24 @@ public sealed class FaceCamAndVisionTimelineTests
     }
 
     [Fact]
+    public void FaceCamViewModel_ComputeSmoothedFaceBox_DoesNotSlideAcrossAShotCut()
+    {
+        List<VisionSample> samples =
+        [
+            MakeSample(0.2, 100, 100, 120, 140),
+            MakeSample(0.4, 100, 100, 120, 140),
+            MakeSample(0.6, 500, 200, 80, 90),
+        ];
+
+        FaceBox? afterCut = FaceCamViewModel.ComputeSmoothedFaceBox(samples, 0.65, shotCuts: [0.55]);
+        FaceBox? beforeCut = FaceCamViewModel.ComputeSmoothedFaceBox(samples, 0.52, shotCuts: [0.55]);
+
+        afterCut.Should().Be(new FaceBox(500, 200, 80, 90));
+        beforeCut.Should().Be(new FaceBox(100, 100, 120, 140));
+        FaceCamViewModel.FindNearestSample(samples, 0.52, shotCuts: [0.55])!.TimeSec.Should().Be(0.4);
+    }
+
+    [Fact]
     public void FaceCamViewModel_Visibility_HidesWhenNoFaceOrToggledOff()
     {
         using var vm = new FaceCamViewModel();

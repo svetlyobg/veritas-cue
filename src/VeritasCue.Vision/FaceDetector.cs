@@ -170,6 +170,9 @@ public sealed class SubjectFaceTracker
 {
     private FaceBox? _previousBox;
 
+    /// <summary>Forgets the previous position, e.g. after a shot cut.</summary>
+    public void Reset() => _previousBox = null;
+
     public SubjectFaceSelection Select(IReadOnlyList<DetectedFace> faces, int frameWidth, int frameHeight)
     {
         if (faces.Count == 0)

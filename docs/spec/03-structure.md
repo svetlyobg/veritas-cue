@@ -168,6 +168,7 @@ App             → Core, Media, Transcription, Diarization, Acoustics, Vision, 
 | `VisionCueDetector` | Blink rate per 10 s window, head-motion variance, gaze-shift events vs baseline. |
 | `MultiFaceTracker` / `FaceSpeakerLinker` | Face tracks with stable ids; face↔speaker links from lip motion (reliable vs hint). |
 | `ActiveSpeakerTimeline` | Which face belongs to the current speaker over time, or none; used by Face Cam. |
+| `ShotCutDetector` | Hard shot cuts between decoded frames; face tracks and smoothing never cross a cut. |
 | `VisionAnalyzer : IVisionAnalyzer` | Orchestration; frame-level skipped when no face. |
 
 **VeritasCue.Llm**

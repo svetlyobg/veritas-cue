@@ -141,6 +141,25 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                     FaceSpeakerLinker.ComputeInnerLipAperture(lm),
                     lm is not null ? BlinkDetector.ComputeEar(lm) : null));
 
+        var cutDetector = new ShotCutDetector();
+        var shotCuts = new List<double>();
+
+        // Nothing learned about positions in the previous shot applies to the next one.
+        void HandleShotCut(SampledFrame sampled)
+        {
+            if (!cutDetector.IsCut(sampled.Frame))
+            {
+                return;
+            }
+
+            shotCuts.Add(sampled.TimeSec);
+            tracker.Reset();
+            multiTracker?.EndAllTracks();
+            trackedSubjectBox = null;
+            previousPose = null;
+            activeTracks = [];
+        }
+
         using var gray = new Mat();
 
         FrameSamplingSummary summary = sampler.SampleDualRate(
@@ -149,6 +168,7 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             targetBlinkFps: _options.BlinkSampleFps,
             onFullFrame: sampled =>
             {
+                HandleShotCut(sampled);
                 IReadOnlyList<DetectedFace> faces = faceDetector.Detect(sampled.Frame);
                 frameMeta.Add((sampled.TimeSec, faces.Count));
                 foreach (DetectedFace f in faces)
@@ -296,6 +316,7 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             shouldDecodeBlinkFrame: () => trackedSubjectBox is not null,
             onBlinkFrame: sampled =>
             {
+                HandleShotCut(sampled);
                 if (trackedSubjectBox is null)
                 {
                     return;
@@ -339,19 +360,20 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                 ? subjectSpeaker
                 : settings.SubjectSpeaker;
 
-            FaceSpeakerLink? subjectLink = !string.IsNullOrWhiteSpace(targetSpeaker)
-                ? linking.Links.FirstOrDefault(l => l.IsReliable && string.Equals(l.SpeakerId, targetSpeaker, StringComparison.Ordinal))
-                : null;
+            List<FaceSpeakerLink> subjectLinks = !string.IsNullOrWhiteSpace(targetSpeaker)
+                ? linking.Links.Where(l => l.IsReliable && string.Equals(l.SpeakerId, targetSpeaker, StringComparison.Ordinal)).ToList()
+                : [];
 
-            if (subjectLink is not null && linking.TracksById.TryGetValue(subjectLink.TrackId, out FaceTrack? linkedTrack))
+            if (subjectLinks.Count > 0)
             {
+                FaceTrack linkedTrack = JoinTracks(subjectLinks.Select(l => linking.TracksById[l.TrackId]));
                 List<VisionSample> linkedSamples = BuildSamplesFromTrack(linkedTrack, frameMeta);
                 bool differsFromHeuristic = TrackDiffersFromSamples(linkedTrack, rawSamples);
 
                 rawSamples = linkedSamples;
                 subjectFaceUncertain = false;
                 linkingNote = FormattableString.Invariant(
-                    $"Subject face linked by lip motion (r = {subjectLink.Correlation:0.00})");
+                    $"Subject face linked by lip motion (r = {subjectLinks[0].Correlation:0.00})");
 
                 if (differsFromHeuristic && linkedTrack.DenseSamples is { Count: > 0 } dense)
                 {
@@ -429,7 +451,8 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             BlinkSampleFps: effectiveBlinkFps,
             FaceTrackCount: faceTrackCount,
             FaceSpeakerLinks: faceSpeakerLinks,
-            FaceTracks: faceTracks);
+            FaceTracks: faceTracks,
+            ShotCuts: shotCuts);
 
         sw.Stop();
         double elapsedSec = sw.Elapsed.TotalSeconds;
@@ -478,6 +501,17 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             Rtf: Math.Round(rtf, 4),
             FaceTrackCount: faceTrackCount,
             FaceSpeakerLinks: faceSpeakerLinks);
+    }
+
+    /// <summary>Joins one person's tracks from different shots; they never overlap in time.</summary>
+    private static FaceTrack JoinTracks(IEnumerable<FaceTrack> tracks)
+    {
+        List<FaceTrack> ordered = tracks.OrderBy(t => t.Observations[0].TimeSec).ToList();
+        return new FaceTrack(
+            ordered[0].TrackId,
+            ordered.SelectMany(t => t.Observations).ToList(),
+            ordered.Sum(t => t.VisibleSec),
+            ordered.SelectMany(t => t.DenseSamples ?? []).ToList());
     }
 
     private static List<FaceTrackInfo> BuildTrackInfos(FaceSpeakerLinkingResult linking)

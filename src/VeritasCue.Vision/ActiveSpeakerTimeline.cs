@@ -46,7 +46,8 @@ public sealed class ActiveSpeakerTimeline
         IReadOnlyList<FaceTrackInfo> tracks,
         IReadOnlyList<FaceSpeakerLink> links,
         IReadOnlyList<SpeakerTurn> turns,
-        double durationSec)
+        double durationSec,
+        IReadOnlyList<double>? shotCuts = null)
     {
         ArgumentNullException.ThrowIfNull(tracks);
         ArgumentNullException.ThrowIfNull(links);
@@ -62,7 +63,7 @@ public sealed class ActiveSpeakerTimeline
         for (int i = 0; i < steps; i++)
         {
             double t = i * StepSec;
-            (string? trackId, ActiveFaceBasis basis) = SelectAt(t, tracks, speakerByTrack, turns);
+            (string? trackId, ActiveFaceBasis basis) = SelectAt(t, tracks, speakerByTrack, turns, shotCuts);
             Append(raw, new ActiveFaceSpan(t, Math.Min(durationSec, t + StepSec), trackId, basis));
         }
 
@@ -93,7 +94,7 @@ public sealed class ActiveSpeakerTimeline
         return null;
     }
 
-    public static FaceTrackSample? FindSample(FaceTrackInfo track, double timeSec)
+    public static FaceTrackSample? FindSample(FaceTrackInfo track, double timeSec, IReadOnlyList<double>? shotCuts = null)
     {
         ArgumentNullException.ThrowIfNull(track);
         int next = FirstSampleAtOrAfter(track.Samples, timeSec);
@@ -101,7 +102,9 @@ public sealed class ActiveSpeakerTimeline
         for (int i = Math.Max(0, next - 1); i <= next && i < track.Samples.Count; i++)
         {
             double distance = Math.Abs(track.Samples[i].TimeSec - timeSec);
-            if (distance <= MaxSampleDistanceSec && (best is null || distance < Math.Abs(best.TimeSec - timeSec)))
+            if (distance <= MaxSampleDistanceSec &&
+                ShotCutDetector.IsSameShot(shotCuts, track.Samples[i].TimeSec, timeSec) &&
+                (best is null || distance < Math.Abs(best.TimeSec - timeSec)))
             {
                 best = track.Samples[i];
             }
@@ -114,7 +117,8 @@ public sealed class ActiveSpeakerTimeline
         double t,
         IReadOnlyList<FaceTrackInfo> tracks,
         Dictionary<string, string> speakerByTrack,
-        IReadOnlyList<SpeakerTurn> turns)
+        IReadOnlyList<SpeakerTurn> turns,
+        IReadOnlyList<double>? shotCuts)
     {
         List<string> speaking = turns
             .Where(turn => turn.StartSec <= t && t < turn.EndSec)
@@ -127,7 +131,7 @@ public sealed class ActiveSpeakerTimeline
         }
 
         List<(FaceTrackInfo Track, double Lip)> visible = tracks
-            .Where(track => FindSample(track, t) is not null)
+            .Where(track => FindSample(track, t, shotCuts) is not null)
             .Select(track => (track, MeanLipActivity(track, t)))
             .OrderByDescending(v => v.Item2)
             .ToList();
