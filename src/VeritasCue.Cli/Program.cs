@@ -955,13 +955,19 @@ public static class Program
                 {
                     int linkedCount = r.FaceSpeakerLinks?.Count ?? 0;
                     Console.WriteLine(FormattableString.Invariant(
-                        $"  FaceSpeakerLinking: tracks={r.FaceTrackCount} linked={linkedCount} subjectSpeaker={subjectSpeaker ?? "none"}"));
+                        $"  FaceSpeakerLinking: tracks={r.FaceTrackCount} linked={linkedCount} reliable={r.FaceSpeakerLinks?.Count(l => l.IsReliable) ?? 0} subjectSpeaker={subjectSpeaker ?? "none"}"));
+                    foreach (FaceTrackInfo track in r.Analysis.FaceTracks ?? [])
+                    {
+                        Console.WriteLine(FormattableString.Invariant(
+                            $"    Track: {track.TrackId} | visible={track.VisibleSec:0.0}s | best={track.BestSpeakerId ?? "none"} r={track.BestCorrelation:0.0000} | second r={track.SecondCorrelation:0.0000} | chunkWin={track.ChunkWinRate:P0} of {track.ChunkCount}"));
+                    }
+
                     if (r.FaceSpeakerLinks is { Count: > 0 })
                     {
                         foreach (FaceSpeakerLink link in r.FaceSpeakerLinks)
                         {
                             Console.WriteLine(FormattableString.Invariant(
-                                $"    Link: {link.TrackId} -> {link.SpeakerId} | r={link.Correlation:0.0000} | samples={link.SampleCount} | visible={link.VisibleSec:0.0}s"));
+                                $"    Link: {link.TrackId} -> {link.SpeakerId} | r={link.Correlation:0.0000} | samples={link.SampleCount} | visible={link.VisibleSec:0.0}s | {(link.IsReliable ? "reliable" : "hint only")}"));
                         }
                     }
                 }

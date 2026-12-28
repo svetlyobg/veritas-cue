@@ -1,4 +1,5 @@
 using OpenCvSharp;
+using VeritasCue.Core.Baseline;
 using VeritasCue.Core.Models;
 
 namespace VeritasCue.Vision;
@@ -17,18 +18,46 @@ public sealed record FaceTrackObservation(
     double? InnerLipAperture,
     int FrameFaceCount);
 
+/// <summary>Landmark measurements from the dense (blink-rate) ROI stream of one face.</summary>
+public sealed record DenseFaceSample(double TimeSec, double? InnerLipAperture, double? Ear);
+
 public sealed record FaceTrack(
     string TrackId,
     IReadOnlyList<FaceTrackObservation> Observations,
-    double VisibleSec);
+    double VisibleSec,
+    IReadOnlyList<DenseFaceSample>? DenseSamples = null);
+
+/// <summary>Best speaker match of one face track, whether or not it is strong enough to be linked.</summary>
+public sealed record FaceTrackScore(
+    FaceTrack Track,
+    string SpeakerId,
+    double Correlation,
+    double? SecondCorrelation,
+    int SampleCount,
+    int ChunkWins,
+    int ChunkCount)
+{
+    public double Margin => Correlation - Math.Max(0.0, SecondCorrelation ?? 0.0);
+
+    public double ChunkWinRate => ChunkCount > 0 ? (double)ChunkWins / ChunkCount : 0.0;
+
+    public bool IsReliable =>
+        Correlation >= FaceSpeakerLinker.ReliableCorrelation &&
+        Margin >= FaceSpeakerLinker.ReliableMargin - 1e-9 &&
+        ChunkCount >= FaceSpeakerLinker.MinEvidenceChunks &&
+        ChunkWinRate >= FaceSpeakerLinker.MinChunkWinRate;
+}
 
 public sealed record FaceSpeakerLinkingResult(
     int FaceTrackCount,
     IReadOnlyList<FaceSpeakerLink> Links,
-    IReadOnlyDictionary<string, FaceTrack> TracksById);
+    IReadOnlyDictionary<string, FaceTrack> TracksById,
+    IReadOnlyList<FaceTrackScore> Scores,
+    IReadOnlyDictionary<string, IReadOnlyList<(double TimeSec, double Activity)>> ActivityById);
 
 /// <summary>
-/// Tracks multiple simultaneous faces across sampled frames using spatial IoU / center distance.
+/// Tracks multiple simultaneous faces across sampled frames using IoU / center distance against each
+/// track's constant-velocity predicted position, so ids do not swap when faces move past each other.
 /// </summary>
 public sealed class MultiFaceTracker
 {
@@ -36,6 +65,10 @@ public sealed class MultiFaceTracker
     public const double MaxNormalizedCenterDistance = 0.65;
     public const double MaxTrackGapSec = 2.5;
     public const int DefaultMinTrackObservations = 10;
+
+    private const double MaxPredictionSec = 0.6;
+    private const double VelocitySmoothing = 0.5;
+    private const double LandmarkBoxSmoothing = 0.4;
 
     private readonly List<TrackState> _tracks = [];
     private int _nextTrackNumber = 1;
@@ -63,10 +96,11 @@ public sealed class MultiFaceTracker
                 continue;
             }
 
+            FaceBox predicted = trk.PredictBox(timeSec);
             for (int fi = 0; fi < faces.Count; fi++)
             {
-                double iou = SubjectFaceTracker.ComputeIoU(trk.LastBox, faces[fi].Box);
-                double normDist = ComputeNormalizedCenterDistance(trk.LastBox, faces[fi].Box);
+                double iou = SubjectFaceTracker.ComputeIoU(predicted, faces[fi].Box);
+                double normDist = ComputeNormalizedCenterDistance(predicted, faces[fi].Box);
                 if (iou >= MinMatchIoU || normDist <= MaxNormalizedCenterDistance)
                 {
                     double score = (iou * 2.0) + Math.Max(0.0, 1.0 - normDist);
@@ -85,8 +119,7 @@ public sealed class MultiFaceTracker
             usedTrackIndices.Add(ti);
             usedFaceIndices.Add(fi);
             TrackState trk = _tracks[ti];
-            trk.LastBox = faces[fi].Box;
-            trk.LastSeenSec = timeSec;
+            trk.Update(faces[fi].Box, timeSec);
             assigned.Add((trk.TrackId, faces[fi]));
         }
 
@@ -119,6 +152,18 @@ public sealed class MultiFaceTracker
         trk.LastPose = currentPose;
     }
 
+    public void RecordDenseSample(string trackId, DenseFaceSample sample)
+    {
+        _tracks.FirstOrDefault(t => string.Equals(t.TrackId, trackId, StringComparison.Ordinal))?.DenseSamples.Add(sample);
+    }
+
+    /// <summary>
+    /// Faces matched in the frame at <paramref name="timeSec"/>, with a temporally smoothed box for landmark
+    /// fitting: detector box jitter would otherwise leak into the lip signal at the detection rate.
+    /// </summary>
+    public IReadOnlyList<(string TrackId, FaceBox LandmarkBox)> GetTracksSeenAt(double timeSec) =>
+        _tracks.Where(t => t.LastSeenSec == timeSec).Select(t => (t.TrackId, t.LandmarkBox)).ToList();
+
     public HeadPose? GetPreviousPose(string trackId)
     {
         TrackState? trk = _tracks.FirstOrDefault(t => string.Equals(t.TrackId, trackId, StringComparison.Ordinal));
@@ -137,7 +182,7 @@ public sealed class MultiFaceTracker
             }
 
             double visibleSec = Math.Round(trk.Observations.Count * step, 2);
-            result.Add(new FaceTrack(trk.TrackId, trk.Observations, visibleSec));
+            result.Add(new FaceTrack(trk.TrackId, trk.Observations, visibleSec, trk.DenseSamples));
         }
 
         return result;
@@ -157,16 +202,52 @@ public sealed class MultiFaceTracker
     private sealed class TrackState(string trackId, FaceBox lastBox, double lastSeenSec)
     {
         public string TrackId { get; } = trackId;
-        public FaceBox LastBox { get; set; } = lastBox;
-        public double LastSeenSec { get; set; } = lastSeenSec;
+        public FaceBox LastBox { get; private set; } = lastBox;
+        public FaceBox LandmarkBox { get; private set; } = lastBox;
+        public double LastSeenSec { get; private set; } = lastSeenSec;
         public HeadPose? LastPose { get; set; }
         public List<FaceTrackObservation> Observations { get; } = [];
+        public List<DenseFaceSample> DenseSamples { get; } = [];
+
+        private double _velocityX;
+        private double _velocityY;
+
+        public FaceBox PredictBox(double timeSec)
+        {
+            double dt = Math.Clamp(timeSec - LastSeenSec, 0.0, MaxPredictionSec);
+            return LastBox with { X = LastBox.X + (_velocityX * dt), Y = LastBox.Y + (_velocityY * dt) };
+        }
+
+        public void Update(FaceBox box, double timeSec)
+        {
+            double dt = timeSec - LastSeenSec;
+            if (dt > 1e-3)
+            {
+                double vx = (box.X + (0.5 * box.Width) - LastBox.X - (0.5 * LastBox.Width)) / dt;
+                double vy = (box.Y + (0.5 * box.Height) - LastBox.Y - (0.5 * LastBox.Height)) / dt;
+                _velocityX += VelocitySmoothing * (vx - _velocityX);
+                _velocityY += VelocitySmoothing * (vy - _velocityY);
+            }
+
+            LandmarkBox = ComputeNormalizedCenterDistance(LandmarkBox, box) > 0.1
+                ? box
+                : new FaceBox(
+                    Blend(LandmarkBox.X, box.X),
+                    Blend(LandmarkBox.Y, box.Y),
+                    Blend(LandmarkBox.Width, box.Width),
+                    Blend(LandmarkBox.Height, box.Height));
+            LastBox = box;
+            LastSeenSec = timeSec;
+        }
+
+        private static double Blend(double previous, double current) =>
+            previous + (LandmarkBoxSmoothing * (current - previous));
     }
 }
 
 /// <summary>
-/// Active-speaker face↔speaker linking via inner-lip aperture variance correlated with
-/// diarized speaker speech segments (SPEC §7 M9 item 3).
+/// Active-speaker face↔speaker linking via band-limited inner-lip motion correlated with
+/// diarized speaker speech, with a 30 s chunk consistency check (SPEC §7 M9 item 3).
 /// </summary>
 public static class FaceSpeakerLinker
 {
@@ -174,8 +255,26 @@ public static class FaceSpeakerLinker
     public const int MinWindowSamples = 3;
     public const int MinCorrelationSamples = 10;
     public const double MinSpeakerSpeechSec = 2.0;
-    public const double MinCorrelation = 0.15;
-    public const double MinCorrelationMargin = 0.05;
+    public const int MinClassSamples = 5;
+
+    /// <summary>Weak evidence: stored in vision.json as a hint, never used to pick a face.</summary>
+    public const double HintCorrelation = 0.15;
+    public const double HintMargin = 0.05;
+
+    public const double ReliableCorrelation = 0.30;
+    public const double ReliableMargin = 0.10;
+    public const double ChunkSec = 30.0;
+    public const double MinChunkWinRate = 0.70;
+
+    /// <summary>
+    /// A speaker with one or two long turns gives a high correlation from slow drift alone (a step function
+    /// of time), so a link needs speech on/off changes in at least this many separate chunks.
+    /// </summary>
+    public const int MinEvidenceChunks = 3;
+
+    private const double HighPassHalfWindowSec = 0.35;
+    private const double LowPassNeighbourWeight = 0.25;
+    private const double LowPassMaxGapSec = 0.1;
 
     /// <summary>
     /// Computes normalized inner-lip aperture from iBUG 68-point facial landmarks (indices 60..67).
@@ -208,21 +307,21 @@ public static class FaceSpeakerLinker
     }
 
     /// <summary>
-    /// Computes local inner-lip aperture standard deviation (sqrt of variance) in a sliding
-    /// <c>±MotionWindowHalfSec</c> window around each observation.
+    /// Computes a band-limited speaking-activity score: the aperture is high-passed with a centred
+    /// moving mean (removes slow pose/expression drift), lightly low-passed (landmark jitter), and its
+    /// RMS is taken in a <c>±MotionWindowHalfSec</c> window. Values are clipped at the 95th percentile so
+    /// isolated large movements (laughing, head turns) do not dominate the correlation.
     /// </summary>
-    public static IReadOnlyList<(double TimeSec, double Motion)> ComputeLipMotionSeries(
-        IReadOnlyList<FaceTrackObservation> observations,
-        double halfWindowSec = MotionWindowHalfSec)
+    public static IReadOnlyList<(double TimeSec, double Activity)> ComputeSpeakingActivity(FaceTrack track)
     {
-        if (observations.Count < MinWindowSamples)
-        {
-            return [];
-        }
+        ArgumentNullException.ThrowIfNull(track);
 
-        var valid = observations
-            .Where(o => o.InnerLipAperture.HasValue && double.IsFinite(o.InnerLipAperture.Value))
-            .OrderBy(o => o.TimeSec)
+        List<(double TimeSec, double Value)> valid = (track.DenseSamples is { Count: > 0 } dense
+                ? dense.Select(s => (s.TimeSec, s.InnerLipAperture))
+                : track.Observations.Select(o => (o.TimeSec, o.InnerLipAperture)))
+            .Where(s => s.InnerLipAperture.HasValue && double.IsFinite(s.InnerLipAperture.Value))
+            .Select(s => (s.TimeSec, s.InnerLipAperture!.Value))
+            .OrderBy(s => s.TimeSec)
             .ToList();
 
         if (valid.Count < MinWindowSamples)
@@ -230,68 +329,60 @@ public static class FaceSpeakerLinker
             return [];
         }
 
-        var motion = new List<(double TimeSec, double Motion)>(valid.Count);
-        int left = 0;
-        int right = 0;
-
+        List<(double TimeSec, double Mean, int Count)> trend = MovingMean(valid, HighPassHalfWindowSec);
+        var highPassed = new List<(double TimeSec, double Value)>(valid.Count);
         for (int i = 0; i < valid.Count; i++)
         {
-            double t = valid[i].TimeSec;
-            while (left < valid.Count && valid[left].TimeSec < t - halfWindowSec - 1e-6)
-            {
-                left++;
-            }
-
-            while (right < valid.Count && valid[right].TimeSec <= t + halfWindowSec + 1e-6)
-            {
-                right++;
-            }
-
-            int count = right - left;
-            if (count < MinWindowSamples)
-            {
-                continue;
-            }
-
-            double sum = 0.0;
-            for (int j = left; j < right; j++)
-            {
-                sum += valid[j].InnerLipAperture!.Value;
-            }
-
-            double mean = sum / count;
-            double varSum = 0.0;
-            for (int j = left; j < right; j++)
-            {
-                double diff = valid[j].InnerLipAperture!.Value - mean;
-                varSum += diff * diff;
-            }
-
-            double std = Math.Sqrt(varSum / count);
-            motion.Add((t, std));
+            highPassed.Add((valid[i].TimeSec, valid[i].Value - trend[i].Mean));
         }
 
-        return motion;
+        var energy = new List<(double TimeSec, double Value)>(valid.Count);
+        for (int i = 0; i < highPassed.Count; i++)
+        {
+            double t = highPassed[i].TimeSec;
+            double weighted = highPassed[i].Value;
+            double weight = 1.0;
+            for (int j = i - 1; j <= i + 1; j += 2)
+            {
+                if (j >= 0 && j < highPassed.Count && Math.Abs(highPassed[j].TimeSec - t) <= LowPassMaxGapSec)
+                {
+                    weighted += LowPassNeighbourWeight * highPassed[j].Value;
+                    weight += LowPassNeighbourWeight;
+                }
+            }
+
+            double smoothed = weighted / weight;
+            energy.Add((t, smoothed * smoothed));
+        }
+
+        List<(double TimeSec, double Activity)> activity = MovingMean(energy, MotionWindowHalfSec)
+            .Where(m => m.Count >= MinWindowSamples)
+            .Select(m => (m.TimeSec, Math.Sqrt(m.Mean)))
+            .ToList();
+        if (activity.Count == 0)
+        {
+            return [];
+        }
+
+        double ceiling = RobustStats.Percentile(activity.Select(a => a.Activity).ToList(), 95);
+        return activity.Select(a => (a.TimeSec, Math.Min(a.Activity, ceiling))).ToList();
     }
 
     /// <summary>
-    /// Correlates each face track's lip-motion series with each diarized speaker's speech segments
-    /// and performs unambiguous one-to-one assignment. Ambiguous or low-correlation tracks are left unlinked.
+    /// Correlates each face track's speaking activity with each diarized speaker's speech and performs
+    /// one-to-one assignment. Every returned link is at least a hint; only links with
+    /// <see cref="FaceSpeakerLink.IsReliable"/> may drive the subject face or Face Cam.
     /// </summary>
     public static FaceSpeakerLinkingResult Link(
         IReadOnlyList<FaceTrack> tracks,
-        IReadOnlyList<SpeakerTurn> speakerTurns,
-        double minCorrelation = MinCorrelation,
-        double minMargin = MinCorrelationMargin)
+        IReadOnlyList<SpeakerTurn> speakerTurns)
     {
         ArgumentNullException.ThrowIfNull(tracks);
         ArgumentNullException.ThrowIfNull(speakerTurns);
 
         var tracksById = tracks.ToDictionary(t => t.TrackId, StringComparer.Ordinal);
-        if (tracks.Count == 0 || speakerTurns.Count == 0)
-        {
-            return new FaceSpeakerLinkingResult(tracks.Count, [], tracksById);
-        }
+        var activityById = tracks.ToDictionary(t => t.TrackId, ComputeSpeakingActivity, StringComparer.Ordinal);
+        var scores = new List<FaceTrackScore>(tracks.Count);
 
         // Group turns by speaker and keep speakers with meaningful speech duration.
         var turnsBySpeaker = speakerTurns
@@ -302,165 +393,172 @@ public static class FaceSpeakerLinker
                 g => g.Key,
                 g => g.OrderBy(t => t.StartSec).ToList(),
                 StringComparer.Ordinal);
-
-        if (turnsBySpeaker.Count == 0)
-        {
-            return new FaceSpeakerLinkingResult(tracks.Count, [], tracksById);
-        }
-
         List<string> speakers = turnsBySpeaker.Keys.OrderBy(s => s, StringComparer.Ordinal).ToList();
 
-        // Compute correlation matrix r(track, speaker).
-        var clearCandidates = new List<(FaceTrack Track, string Speaker, double Correlation, int SampleCount)>();
+        var labelled = new Dictionary<string, List<ActivitySample>>(StringComparer.Ordinal);
+        foreach (FaceTrack track in tracks)
+        {
+            labelled[track.TrackId] = activityById[track.TrackId]
+                .Select(a => new ActivitySample(
+                    a.TimeSec,
+                    a.Activity,
+                    speakers.Where(spk => IsSpeakerActiveAt(turnsBySpeaker[spk], a.TimeSec)).ToList()))
+                .ToList();
+        }
 
         foreach (FaceTrack track in tracks)
         {
-            IReadOnlyList<(double TimeSec, double Motion)> motionSeries = ComputeLipMotionSeries(track.Observations);
-            if (motionSeries.Count < MinCorrelationSamples)
-            {
-                continue;
-            }
-
-            // Precompute how many speakers are active at each motion timestamp so overlap frames can be filtered when possible.
-            var activeSpeakersPerSample = new List<string>[motionSeries.Count];
-            for (int i = 0; i < motionSeries.Count; i++)
-            {
-                double t = motionSeries[i].TimeSec;
-                var active = new List<string>(2);
-                foreach (string spk in speakers)
-                {
-                    if (IsSpeakerActiveAt(turnsBySpeaker[spk], t))
-                    {
-                        active.Add(spk);
-                    }
-                }
-
-                activeSpeakersPerSample[i] = active;
-            }
-
-            var scoresForTrack = new List<(string Speaker, double R, int Count)>(speakers.Count);
+            var perSpeaker = new List<(string Speaker, double R, int Count)>(speakers.Count);
             foreach (string spk in speakers)
             {
                 // Prefer non-overlap samples if enough exist; otherwise use all samples.
-                (double r, int n) = ComputeTrackSpeakerCorrelation(motionSeries, activeSpeakersPerSample, spk, excludeOverlap: true);
-                if (n < MinCorrelationSamples || double.IsNaN(r))
+                (double r, int n) = Correlate(labelled[track.TrackId], spk, excludeOverlap: true);
+                if (!double.IsFinite(r))
                 {
-                    (r, n) = ComputeTrackSpeakerCorrelation(motionSeries, activeSpeakersPerSample, spk, excludeOverlap: false);
+                    (r, n) = Correlate(labelled[track.TrackId], spk, excludeOverlap: false);
                 }
 
-                if (n >= MinCorrelationSamples && double.IsFinite(r))
+                if (double.IsFinite(r))
                 {
-                    scoresForTrack.Add((spk, r, n));
+                    perSpeaker.Add((spk, r, n));
                 }
             }
 
-            if (scoresForTrack.Count == 0)
+            if (perSpeaker.Count == 0)
             {
                 continue;
             }
 
-            scoresForTrack.Sort((a, b) => b.R.CompareTo(a.R));
-            (string bestSpk, double bestR, int bestN) = scoresForTrack[0];
-            double secondR = scoresForTrack.Count > 1 ? scoresForTrack[1].R : double.NegativeInfinity;
-
-            bool hasClearMargin = scoresForTrack.Count == 1 || (bestR - Math.Max(0.0, secondR)) >= minMargin;
-            if (bestR >= minCorrelation && hasClearMargin)
-            {
-                clearCandidates.Add((track, bestSpk, bestR, bestN));
-            }
+            perSpeaker.Sort((a, b) => b.R.CompareTo(a.R));
+            (string best, double bestR, int bestN) = perSpeaker[0];
+            double? secondR = perSpeaker.Count > 1 ? perSpeaker[1].R : null;
+            (int wins, int chunks) = CountChunkWins(track.TrackId, best, labelled);
+            scores.Add(new FaceTrackScore(track, best, bestR, secondR, bestN, wins, chunks));
         }
 
-        // One-to-one greedy assignment by highest correlation.
-        var assignedTracks = new HashSet<string>(StringComparer.Ordinal);
+        // One-to-one greedy assignment: reliable evidence first, then highest correlation.
         var assignedSpeakers = new HashSet<string>(StringComparer.Ordinal);
         var links = new List<FaceSpeakerLink>();
-
-        foreach (var cand in clearCandidates.OrderByDescending(c => c.Correlation))
+        foreach (FaceTrackScore s in scores
+                     .Where(s => s.Correlation >= HintCorrelation && s.Margin >= HintMargin)
+                     .OrderByDescending(s => s.IsReliable)
+                     .ThenByDescending(s => s.Correlation))
         {
-            if (assignedTracks.Contains(cand.Track.TrackId) || assignedSpeakers.Contains(cand.Speaker))
+            if (!assignedSpeakers.Add(s.SpeakerId))
             {
                 continue;
             }
 
-            assignedTracks.Add(cand.Track.TrackId);
-            assignedSpeakers.Add(cand.Speaker);
             links.Add(new FaceSpeakerLink(
-                TrackId: cand.Track.TrackId,
-                SpeakerId: cand.Speaker,
-                Correlation: Math.Round(cand.Correlation, 4),
-                SampleCount: cand.SampleCount,
-                VisibleSec: cand.Track.VisibleSec));
+                TrackId: s.Track.TrackId,
+                SpeakerId: s.SpeakerId,
+                Correlation: Math.Round(s.Correlation, 4),
+                SampleCount: s.SampleCount,
+                VisibleSec: s.Track.VisibleSec,
+                SecondCorrelation: s.SecondCorrelation.HasValue ? Math.Round(s.SecondCorrelation.Value, 4) : null,
+                ChunkWinRate: Math.Round(s.ChunkWinRate, 3),
+                ChunkCount: s.ChunkCount,
+                IsReliable: s.IsReliable));
         }
 
-        return new FaceSpeakerLinkingResult(tracks.Count, links, tracksById);
+        return new FaceSpeakerLinkingResult(tracks.Count, links, tracksById, scores, activityById);
     }
 
-    private static (double R, int Count) ComputeTrackSpeakerCorrelation(
-        IReadOnlyList<(double TimeSec, double Motion)> motionSeries,
-        List<string>[] activeSpeakersPerSample,
-        string targetSpeaker,
-        bool excludeOverlap)
+    /// <summary>
+    /// Counts 30 s chunks in which <paramref name="trackId"/> has the highest correlation with
+    /// <paramref name="speaker"/> among all visible faces. Only chunks where both the face and the
+    /// speaker are present (and the speaker is not talking throughout) carry evidence and are counted.
+    /// </summary>
+    private static (int Wins, int Chunks) CountChunkWins(
+        string trackId,
+        string speaker,
+        Dictionary<string, List<ActivitySample>> labelled)
     {
-        var xs = new List<double>(motionSeries.Count);
-        var ys = new List<double>(motionSeries.Count);
-        int activeCount = 0;
-
-        for (int i = 0; i < motionSeries.Count; i++)
+        int wins = 0;
+        int chunks = 0;
+        foreach (IGrouping<int, ActivitySample> chunk in labelled[trackId].GroupBy(s => (int)(s.TimeSec / ChunkSec)))
         {
-            List<string> active = activeSpeakersPerSample[i];
-            if (excludeOverlap && active.Count > 1)
+            (double own, _) = Correlate(chunk.ToList(), speaker, excludeOverlap: true);
+            if (!double.IsFinite(own))
             {
                 continue;
             }
 
-            bool isActive = active.Contains(targetSpeaker);
-            if (isActive)
+            chunks++;
+            double bestOther = labelled
+                .Where(kv => !string.Equals(kv.Key, trackId, StringComparison.Ordinal))
+                .Select(kv => Correlate(
+                    kv.Value.Where(s => (int)(s.TimeSec / ChunkSec) == chunk.Key).ToList(),
+                    speaker,
+                    excludeOverlap: true).R)
+                .Where(double.IsFinite)
+                .DefaultIfEmpty(double.NegativeInfinity)
+                .Max();
+            if (own > 0.0 && own > bestOther)
             {
-                activeCount++;
+                wins++;
+            }
+        }
+
+        return (wins, chunks);
+    }
+
+    /// <summary>Point-biserial (Pearson) correlation of activity with "target speaker is talking".</summary>
+    private static (double R, int Count) Correlate(List<ActivitySample> samples, string speaker, bool excludeOverlap)
+    {
+        List<(double X, double Y)> xy = samples
+            .Where(s => !excludeOverlap || s.ActiveSpeakers.Count <= 1)
+            .Select(s => (s.Activity, s.ActiveSpeakers.Contains(speaker) ? 1.0 : 0.0))
+            .ToList();
+
+        int n = xy.Count;
+        int activeCount = xy.Count(p => p.Y > 0.5);
+        if (n < MinCorrelationSamples || activeCount < MinClassSamples || n - activeCount < MinClassSamples)
+        {
+            return (double.NaN, n);
+        }
+
+        double meanX = xy.Average(p => p.X);
+        double meanY = xy.Average(p => p.Y);
+        double cov = xy.Sum(p => (p.X - meanX) * (p.Y - meanY));
+        double varX = xy.Sum(p => (p.X - meanX) * (p.X - meanX));
+        double varY = xy.Sum(p => (p.Y - meanY) * (p.Y - meanY));
+        return varX <= 1e-12 || varY <= 1e-12
+            ? (double.NaN, n)
+            : (Math.Clamp(cov / Math.Sqrt(varX * varY), -1.0, 1.0), n);
+    }
+
+    private static List<(double TimeSec, double Mean, int Count)> MovingMean(
+        List<(double TimeSec, double Value)> series,
+        double halfWindowSec)
+    {
+        var result = new List<(double TimeSec, double Mean, int Count)>(series.Count);
+        int left = 0;
+        int right = 0;
+        double sum = 0.0;
+        for (int i = 0; i < series.Count; i++)
+        {
+            double t = series[i].TimeSec;
+            while (right < series.Count && series[right].TimeSec <= t + halfWindowSec + 1e-6)
+            {
+                sum += series[right++].Value;
             }
 
-            xs.Add(motionSeries[i].Motion);
-            ys.Add(isActive ? 1.0 : 0.0);
+            while (series[left].TimeSec < t - halfWindowSec - 1e-6)
+            {
+                sum -= series[left++].Value;
+            }
+
+            // Guard against a tiny negative residue from the running sum of squares.
+            int count = right - left;
+            double mean = sum / count;
+            result.Add((t, Math.Abs(mean) < 1e-15 ? 0.0 : mean, count));
         }
 
-        int n = xs.Count;
-        int inactiveCount = n - activeCount;
-        if (n < MinCorrelationSamples || activeCount < 2 || inactiveCount < 2)
-        {
-            return (double.NaN, n);
-        }
-
-        double meanX = 0.0;
-        double meanY = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            meanX += xs[i];
-            meanY += ys[i];
-        }
-
-        meanX /= n;
-        meanY /= n;
-
-        double cov = 0.0;
-        double varX = 0.0;
-        double varY = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            double dx = xs[i] - meanX;
-            double dy = ys[i] - meanY;
-            cov += dx * dy;
-            varX += dx * dx;
-            varY += dy * dy;
-        }
-
-        if (varX <= 1e-12 || varY <= 1e-12)
-        {
-            return (double.NaN, n);
-        }
-
-        double r = cov / Math.Sqrt(varX * varY);
-        return (Math.Clamp(r, -1.0, 1.0), n);
+        return result;
     }
+
+    private sealed record ActivitySample(double TimeSec, double Activity, List<string> ActiveSpeakers);
 
     private static bool IsSpeakerActiveAt(List<SpeakerTurn> sortedTurns, double timeSec)
     {

@@ -1104,6 +1104,28 @@
               },
               "visibleSec": {
                 "type": "number"
+              },
+              "secondCorrelation": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "chunkWinRate": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "chunkCount": {
+                "type": "integer",
+                "default": 0
+              },
+              "isReliable": {
+                "type": "boolean",
+                "default": false
               }
             },
             "required": [
@@ -1112,6 +1134,106 @@
               "correlation",
               "sampleCount",
               "visibleSec"
+            ]
+          },
+          "default": null
+        },
+        "faceTracks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "trackId": {
+                "type": "string"
+              },
+              "visibleSec": {
+                "type": "number"
+              },
+              "samples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "timeSec": {
+                      "type": "number"
+                    },
+                    "box": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "width": {
+                          "type": "number"
+                        },
+                        "height": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ]
+                    },
+                    "lipActivity": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "default": null
+                    }
+                  },
+                  "required": [
+                    "timeSec",
+                    "box"
+                  ]
+                }
+              },
+              "bestSpeakerId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "bestCorrelation": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "secondCorrelation": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "chunkWinRate": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "chunkCount": {
+                "type": "integer",
+                "default": 0
+              }
+            },
+            "required": [
+              "trackId",
+              "visibleSec",
+              "samples"
             ]
           },
           "default": null

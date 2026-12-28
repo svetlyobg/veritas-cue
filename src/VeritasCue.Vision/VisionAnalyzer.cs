@@ -131,6 +131,15 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
         int faces3Plus = 0;
         FaceBox? trackedSubjectBox = null;
         HeadPose? previousPose = null;
+        IReadOnlyList<(string TrackId, FaceBox LandmarkBox)> activeTracks = [];
+
+        void RecordDense(string trackId, double timeSec, Point2f[]? lm) =>
+            multiTracker!.RecordDenseSample(
+                trackId,
+                new DenseFaceSample(
+                    timeSec,
+                    FaceSpeakerLinker.ComputeInnerLipAperture(lm),
+                    lm is not null ? BlinkDetector.ComputeEar(lm) : null));
 
         using var gray = new Mat();
 
@@ -180,6 +189,7 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                 if (selection.Subject is null)
                 {
                     trackedSubjectBox = null;
+                    activeTracks = [];
                     previousPose = null;
                     denseEarSeries.Add((sampled.TimeSec, null));
                     rawSamples.Add(new VisionSample(
@@ -275,6 +285,12 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                                 FrameFaceCount: faces.Count),
                             facePose);
                     }
+
+                    activeTracks = multiTracker.GetTracksSeenAt(sampled.TimeSec);
+                    foreach ((string trackId, FaceBox box) in activeTracks)
+                    {
+                        RecordDense(trackId, sampled.TimeSec, landmarkDetector.Detect(gray, box));
+                    }
                 }
             },
             shouldDecodeBlinkFrame: () => trackedSubjectBox is not null,
@@ -288,6 +304,11 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                 Point2f[]? landmarks = landmarkDetector.DetectFromBgr(sampled.Frame, trackedSubjectBox);
                 double? ear = landmarks is not null ? BlinkDetector.ComputeEar(landmarks) : null;
                 denseEarSeries.Add((sampled.TimeSec, ear));
+
+                foreach ((string trackId, FaceBox box) in activeTracks)
+                {
+                    RecordDense(trackId, sampled.TimeSec, landmarkDetector.DetectFromBgr(sampled.Frame, box));
+                }
             },
             progress: progress,
             cancellationToken: cancellationToken,
@@ -301,6 +322,7 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
         // M9.4: Optional active-speaker face↔speaker linking via inner-lip aperture motion.
         int faceTrackCount = 0;
         IReadOnlyList<FaceSpeakerLink>? faceSpeakerLinks = null;
+        IReadOnlyList<FaceTrackInfo>? faceTracks = null;
         string? linkingNote = null;
         double effectiveBlinkFps = summary.EffectiveBlinkFps;
 
@@ -311,13 +333,14 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             FaceSpeakerLinkingResult linking = FaceSpeakerLinker.Link(tracks, speakerTurns);
             faceTrackCount = linking.FaceTrackCount;
             faceSpeakerLinks = linking.Links;
+            faceTracks = BuildTrackInfos(linking);
 
             string? targetSpeaker = !string.IsNullOrWhiteSpace(subjectSpeaker)
                 ? subjectSpeaker
                 : settings.SubjectSpeaker;
 
             FaceSpeakerLink? subjectLink = !string.IsNullOrWhiteSpace(targetSpeaker)
-                ? linking.Links.FirstOrDefault(l => string.Equals(l.SpeakerId, targetSpeaker, StringComparison.Ordinal))
+                ? linking.Links.FirstOrDefault(l => l.IsReliable && string.Equals(l.SpeakerId, targetSpeaker, StringComparison.Ordinal))
                 : null;
 
             if (subjectLink is not null && linking.TracksById.TryGetValue(subjectLink.TrackId, out FaceTrack? linkedTrack))
@@ -328,14 +351,11 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
                 rawSamples = linkedSamples;
                 subjectFaceUncertain = false;
                 linkingNote = FormattableString.Invariant(
-                    $"Subject face ({subjectLink.TrackId}) linked to {subjectLink.SpeakerId} via active-speaker lip motion (r = {subjectLink.Correlation:0.00}).");
+                    $"Subject face linked by lip motion (r = {subjectLink.Correlation:0.00})");
 
-                if (differsFromHeuristic)
+                if (differsFromHeuristic && linkedTrack.DenseSamples is { Count: > 0 } dense)
                 {
-                    denseEarSeries = linkedTrack.Observations
-                        .Select(o => (o.TimeSec, o.Ear))
-                        .ToList();
-                    effectiveBlinkFps = summary.EffectiveSampleFps;
+                    denseEarSeries = dense.Select(d => (d.TimeSec, d.Ear)).ToList();
                 }
             }
             else if (multipleFacesDetected)
@@ -408,7 +428,8 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             QualityNotes: finalNotes,
             BlinkSampleFps: effectiveBlinkFps,
             FaceTrackCount: faceTrackCount,
-            FaceSpeakerLinks: faceSpeakerLinks);
+            FaceSpeakerLinks: faceSpeakerLinks,
+            FaceTracks: faceTracks);
 
         sw.Stop();
         double elapsedSec = sw.Elapsed.TotalSeconds;
@@ -457,6 +478,43 @@ public sealed class VisionAnalyzer : IVisionAnalyzer
             Rtf: Math.Round(rtf, 4),
             FaceTrackCount: faceTrackCount,
             FaceSpeakerLinks: faceSpeakerLinks);
+    }
+
+    private static List<FaceTrackInfo> BuildTrackInfos(FaceSpeakerLinkingResult linking)
+    {
+        var infos = new List<FaceTrackInfo>(linking.TracksById.Count);
+        foreach (FaceTrack track in linking.TracksById.Values)
+        {
+            IReadOnlyList<(double TimeSec, double Activity)> activity = linking.ActivityById[track.TrackId];
+            double median = activity.Count > 0 ? RobustStats.Median(activity.Select(a => a.Activity).ToList()) : 0.0;
+            var samples = new List<FaceTrackSample>(track.Observations.Count);
+            int ai = 0;
+            foreach (FaceTrackObservation obs in track.Observations)
+            {
+                while (ai < activity.Count && activity[ai].TimeSec < obs.TimeSec - 1e-6)
+                {
+                    ai++;
+                }
+
+                double? relative = median > 1e-9 && ai < activity.Count && activity[ai].TimeSec - obs.TimeSec < 0.15
+                    ? Math.Round(activity[ai].Activity / median, 2)
+                    : null;
+                samples.Add(new FaceTrackSample(obs.TimeSec, obs.Box, relative));
+            }
+
+            FaceTrackScore? score = linking.Scores.FirstOrDefault(s => ReferenceEquals(s.Track, track));
+            infos.Add(new FaceTrackInfo(
+                track.TrackId,
+                track.VisibleSec,
+                samples,
+                score?.SpeakerId,
+                score is not null ? Math.Round(score.Correlation, 4) : null,
+                score?.SecondCorrelation is double second ? Math.Round(second, 4) : null,
+                score is not null ? Math.Round(score.ChunkWinRate, 3) : null,
+                score?.ChunkCount ?? 0));
+        }
+
+        return infos;
     }
 
     private static List<VisionSample> BuildSamplesFromTrack(

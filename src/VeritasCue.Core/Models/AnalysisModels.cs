@@ -79,7 +79,27 @@ public sealed record FaceSpeakerLink(
     string SpeakerId,
     double Correlation,
     int SampleCount,
-    double VisibleSec);
+    double VisibleSec,
+    double? SecondCorrelation = null,
+    double? ChunkWinRate = null,
+    int ChunkCount = 0,
+    bool IsReliable = false);
+
+public sealed record FaceTrackSample(
+    double TimeSec,
+    FaceBox Box,
+    double? LipActivity = null);
+
+/// <summary>One tracked face. <c>LipActivity</c> is relative to the track's own median (1.0 = typical).</summary>
+public sealed record FaceTrackInfo(
+    string TrackId,
+    double VisibleSec,
+    IReadOnlyList<FaceTrackSample> Samples,
+    string? BestSpeakerId = null,
+    double? BestCorrelation = null,
+    double? SecondCorrelation = null,
+    double? ChunkWinRate = null,
+    int ChunkCount = 0);
 
 public sealed record VisionAnalysis(
     string SchemaVersion,
@@ -93,7 +113,8 @@ public sealed record VisionAnalysis(
     IReadOnlyList<string>? QualityNotes = null,
     double? BlinkSampleFps = null,
     int FaceTrackCount = 0,
-    IReadOnlyList<FaceSpeakerLink>? FaceSpeakerLinks = null);
+    IReadOnlyList<FaceSpeakerLink>? FaceSpeakerLinks = null,
+    IReadOnlyList<FaceTrackInfo>? FaceTracks = null);
 
 public sealed record Evidence(
     string? SegmentId,

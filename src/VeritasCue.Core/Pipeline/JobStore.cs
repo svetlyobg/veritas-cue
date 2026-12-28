@@ -142,6 +142,7 @@ public sealed class JobStore
             PipelineStage.Vision =>
                 ComputeSha256Hex(string.Join('|',
                     "vision",
+                    "linking=2", // Bump when face↔speaker linking output changes so old vision.json is recomputed.
                     $"enabled={settings.EnableVision}",
                     ComputeStageSettingsHash(PipelineStage.Diarize, settings, ctx),
                     $"edits={ctx.SpeakerEditsHash ?? "none"}",

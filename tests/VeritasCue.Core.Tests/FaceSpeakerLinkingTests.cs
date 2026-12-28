@@ -117,6 +117,137 @@ public sealed class FaceSpeakerLinkingTests
         tracks.Should().OnlyContain(tr => tr.Observations.Count == 15);
     }
 
+    [Fact]
+    public void Link_WeakCorrelation_IsStoredAsHintOnly()
+    {
+        // The face moves for only part of S1's speech and sometimes while S1 is silent.
+        var turns = AlternatingTurns(durationSec: 120.0, turnSec: 6.0);
+        FaceTrack face = BuildDenseTrack("F1", 120.0, t => (t % 12.0) is (>= 1.0 and < 4.0) or (>= 8.0 and < 9.6));
+
+        FaceSpeakerLink link = FaceSpeakerLinker.Link([face], turns).Links.Should().ContainSingle().Subject;
+
+        link.SpeakerId.Should().Be("S1");
+        link.Correlation.Should().BeInRange(FaceSpeakerLinker.HintCorrelation, FaceSpeakerLinker.ReliableCorrelation);
+        link.IsReliable.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(0.30, 0.20, 7, 10, true)]
+    [InlineData(0.29, 0.00, 10, 10, false)]
+    [InlineData(0.45, 0.36, 10, 10, false)]
+    [InlineData(0.45, -0.40, 6, 10, false)]
+    [InlineData(0.45, -0.40, 2, 2, false)]
+    [InlineData(0.45, -0.40, 0, 0, false)]
+    public void FaceTrackScore_IsReliable_NeedsCorrelationMarginAndChunkConsistency(
+        double r, double second, int wins, int chunks, bool expected)
+    {
+        var score = new FaceTrackScore(new FaceTrack("F1", [], 60.0), "S1", r, second, 500, wins, chunks);
+
+        score.IsReliable.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Link_SpeakerWithOneLongTurn_IsNotReliableDespiteHighCorrelation()
+    {
+        // S2 is a single 240 s turn, so "S2 is talking" is just a step in time that any drift can match.
+        List<SpeakerTurn> turns = [new("S1", 0.0, 50.0), new("S2", 52.0, 300.0)];
+        FaceTrack face = BuildDenseTrack("F1", 300.0, t => t > 52.0);
+
+        FaceSpeakerLink link = FaceSpeakerLinker.Link([face], turns).Links.Should().ContainSingle().Subject;
+
+        link.Correlation.Should().BeGreaterThan(FaceSpeakerLinker.ReliableCorrelation);
+        link.IsReliable.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Link_FaceThatWinsOnlyHalfOfTheChunks_IsNotReliable()
+    {
+        // F1 follows S1 for the first 60 s, then F2 does: neither is consistently S1's face.
+        var turns = AlternatingTurns(durationSec: 120.0, turnSec: 6.0);
+        FaceTrack f1 = BuildDenseTrack("F1", 120.0, t => t < 60.0 && t % 12.0 < 6.0);
+        FaceTrack f2 = BuildDenseTrack("F2", 120.0, t => t >= 60.0 && t % 12.0 < 6.0);
+
+        FaceSpeakerLinkingResult result = FaceSpeakerLinker.Link([f1, f2], turns);
+
+        result.Links.Should().NotBeEmpty().And.OnlyContain(l => !l.IsReliable);
+        result.Links[0].Correlation.Should().BeGreaterThan(FaceSpeakerLinker.ReliableCorrelation);
+    }
+
+    [Fact]
+    public void Link_ConsistentFace_IsReliableAndIgnoresSlowMouthDrift()
+    {
+        // F2's mouth opens and closes slowly (expression change) exactly while S1 talks; F1 articulates.
+        var turns = AlternatingTurns(durationSec: 120.0, turnSec: 6.0);
+        FaceTrack f1 = BuildDenseTrack("F1", 120.0, t => t % 12.0 < 6.0);
+        FaceTrack f2 = BuildDenseTrack("F2", 120.0, _ => false,
+            drift: t => t % 12.0 < 6.0 ? 0.15 * Math.Sin(Math.PI * (t % 12.0) / 6.0) : 0.0);
+
+        FaceSpeakerLinkingResult result = FaceSpeakerLinker.Link([f1, f2], turns);
+
+        FaceSpeakerLink link = result.Links.Should().ContainSingle(l => l.IsReliable).Subject;
+        link.TrackId.Should().Be("F1");
+        link.SpeakerId.Should().Be("S1");
+        link.ChunkCount.Should().Be(4);
+        link.ChunkWinRate.Should().Be(1.0);
+    }
+
+    [Fact]
+    public void MultiFaceTracker_FacesMovingPastEachOther_DoNotSwapIds()
+    {
+        var tracker = new MultiFaceTracker();
+        string? rightMover = null;
+        string? leftMover = null;
+        for (int i = 0; i < 24; i++)
+        {
+            // 50 px per sampled frame at 4 fps; the paths cross with a 40 px vertical offset.
+            DetectedFace a = Face(100 + (50 * i), 200);
+            DetectedFace b = Face(1230 - (50 * i), 240);
+            IReadOnlyList<(string TrackId, DetectedFace Face)> matched = tracker.MatchFrame(i % 2 == 0 ? [a, b] : [b, a], i * 0.25);
+
+            string idA = matched.Single(m => ReferenceEquals(m.Face, a)).TrackId;
+            string idB = matched.Single(m => ReferenceEquals(m.Face, b)).TrackId;
+            rightMover ??= idA;
+            leftMover ??= idB;
+            idA.Should().Be(rightMover, "frame {0}", i);
+            idB.Should().Be(leftMover, "frame {0}", i);
+        }
+    }
+
+    private static DetectedFace Face(double x, double y) =>
+        new(new FaceBox(x, y, 120, 150), 0.95f, default, default, default, default, default);
+
+    /// <summary>S1 and S2 alternate, S1 first.</summary>
+    private static List<SpeakerTurn> AlternatingTurns(double durationSec, double turnSec)
+    {
+        var turns = new List<SpeakerTurn>();
+        for (int i = 0; i * turnSec < durationSec; i++)
+        {
+            turns.Add(new SpeakerTurn(i % 2 == 0 ? "S1" : "S2", i * turnSec, (i + 1) * turnSec));
+        }
+
+        return turns;
+    }
+
+    /// <summary>16 fps lip stream: 4 Hz articulation while speaking, small noise otherwise.</summary>
+    private static FaceTrack BuildDenseTrack(
+        string id,
+        double durationSec,
+        Func<double, bool> isMoving,
+        Func<double, double>? drift = null)
+    {
+        var rng = new Random(7);
+        var dense = new List<DenseFaceSample>();
+        for (int i = 0; i < durationSec * 16; i++)
+        {
+            double t = i / 16.0;
+            double aperture = 0.05 + (0.004 * rng.NextDouble()) + (drift?.Invoke(t) ?? 0.0) +
+                              (isMoving(t) ? 0.08 * (1.0 + Math.Sin(2.0 * Math.PI * 3.7 * t)) : 0.0);
+            dense.Add(new DenseFaceSample(t, aperture, 0.30));
+        }
+
+        return new FaceTrack(id, [], durationSec, dense);
+    }
+
     private static FaceTrack BuildSyntheticTrack(
         string id,
         FaceBox box,
