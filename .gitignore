@@ -76,3 +76,6 @@ artifacts/
 cookies*.txt
 *.cookies
 appsettings.*.local.json
+
+# build/ holds the packaging script (outputs go to publish/)
+!/build/

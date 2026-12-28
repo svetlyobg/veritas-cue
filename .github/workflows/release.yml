@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Read version from tag
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Tag '$env:GITHUB_REF_NAME' is not a version tag such as v0.1.0."
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build
+        run: dotnet build -c Release "-p:Version=$env:VERSION"
+
+      - name: Test (Unit)
+        run: dotnet test -c Release --no-build --filter Category!=Integration
+
+      - name: Package (CPU + Vulkan)
+        run: ./build/package.ps1 -Version $env:VERSION
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "publish/veritas-cue-$env:VERSION-win-x64.zip"
+          $releaseArgs = @('--verify-tag', '--generate-notes', '--title', "veritas-cue $env:VERSION")
+          if ($env:VERSION.Contains('-')) { $releaseArgs += '--prerelease' }
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" @releaseArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
