@@ -12,7 +12,7 @@
 |---------|---------|---------|
 | `Whisper.net` | 1.9.6 | Transcription |
 | `Whisper.net.Runtime` | 1.9.6 | Transcription (CPU, default) |
-| `Whisper.net.Runtime.Cuda` | 1.9.6 | Transcription (optional, build flag `-p:WhisperGpu=Cuda`) |
+| `Whisper.net.Runtime.Cuda12` | 1.9.6 | Transcription (optional, build flag `-p:WhisperGpu=Cuda12`) |
 | `Whisper.net.Runtime.Vulkan` | 1.9.6 | Transcription (optional, `-p:WhisperGpu=Vulkan`) |
 | `NAudio` | 3.4.0 | Acoustics (WAV reading only) |
 | `MathNet.Numerics` | 5.0.0 | Acoustics (FFT, statistics) |
@@ -26,17 +26,19 @@
 | `Microsoft.Extensions.Hosting` | 10.0.16 | App, Cli |
 | `Microsoft.Extensions.Http` | 10.0.16 | Llm |
 | `Microsoft.Extensions.Options.DataAnnotations` | 10.0.16 | Core |
-| `System.Security.Cryptography.ProtectedData` | 10.0.x (latest 10.0 patch) | App (DPAPI for API keys) |
+| `System.Security.Cryptography.ProtectedData` | Framework (`Microsoft.WindowsDesktop.App`, `net10.0-windows`) | App (DPAPI for API keys; not a NuGet package in `Directory.Packages.props`) |
 | `Serilog.Extensions.Hosting` | 10.0.0 | App, Cli |
 | `Serilog.Sinks.File` | 8.0.0 | App, Cli |
 | `System.CommandLine` | 3.0.1 | Cli |
 | `org.k2fsa.sherpa.onnx` | 2.0.4 | Diarization (managed API; native win-x64 runtime comes with it — verify in M3.5 spike that `sherpa-onnx-c-api.dll` and `onnxruntime.dll` land in `runtimes/win-x64/native`) |
+| `Microsoft.NET.Test.Sdk` | 18.13.0 | tests |
 | `xunit` | 2.9.3 | tests |
+| `xunit.runner.visualstudio` | 4.0.2 | tests |
 | `FluentAssertions` | 8.12.1 | tests (note: v8 has a commercial license for non-OSS use; this repo is MIT/OSS — acceptable; otherwise use `Shouldly`) |
 
 Rules:
-- Use `Microsoft.Extensions.*` **10.0.x**, not 11.x, to stay aligned with the net10 runtime.
-- Whisper GPU runtime selection is done in `VeritasCue.Transcription.csproj` with conditional `PackageReference` on `$(WhisperGpu)`. Whisper.net picks the best available runtime at load time (`RuntimeOptions.RuntimeLibraryOrder`); set order `Cuda, Vulkan, Cpu`.
+- Use `Microsoft.Extensions.*` **10.0.x**, not 11.x, to stay aligned with the net10 runtime. Known exception: `Whisper.net` 1.9.6 pulls in `Microsoft.Extensions.AI.Abstractions` 11.1.0 transitively.
+- Whisper GPU runtime selection is done in `VeritasCue.Transcription.csproj` with conditional `PackageReference` on `$(WhisperGpu)` (`None`, `Vulkan`, or `Cuda12`). Whisper.net picks the best available runtime at load time (`RuntimeOptions.RuntimeLibraryOrder`); `WhisperFactoryProvider.BuildRuntimeOrder` sets `Cuda12, Cuda, Vulkan, Cpu` for `Auto` (`Cuda12, Cuda, Cpu` for `Cuda`; `Vulkan, Cpu` for `Vulkan`; `Cpu` for `Cpu`).
 
 ### 2.2 External binaries (fetched by `setup.ps1`, never committed)
 
