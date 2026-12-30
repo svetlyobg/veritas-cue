@@ -58,7 +58,7 @@
 - **Multiple speakers** (with diarization, default): all acoustic features, the baseline and cues use **only the subject's turns**. Baseline = first `BaselineSec` of the subject's speech. Pauses are measured only inside subject turns. Segments with `Overlap = true` are excluded from acoustic cues.
 - **Response latency**: gap between the end of another speaker's turn and the start of the subject's next turn. `ResponseLatency` cue if gap ≥ max(1.0 s, `PauseVsBaselineFactor` × subject's baseline median response latency) and the other speaker's turn ended with a question (`?` in the transcript or a rising-F0 final 300 ms) — otherwise not a cue. Needs ≥ 3 measured latencies in the baseline window, else only the absolute 1.0 s rule with confidence × 0.5. Negative gaps (interruptions/overlap) are not cues.
 - **Diarization disabled or failed** (`DiarizationUnavailable`): fall back to the F0 heuristic `MultipleSpeakersSuspected` (k-means k=2 on 10 s window F0 medians, clusters > 40 Hz apart, ≥ 20 % each) and manual `SubjectRanges`; without user action the report shows a prominent warning.
-- `SubjectRanges` (manual), when set, intersect with the subject's turns.
+- `SubjectRanges` (manual), when set, override the subject's turns from diarization (consistent with D9).
 
 ### 6.7 LLM edge cases
 - Windows: ~60 s or ≤ 1,200 tokens (estimate chars/3.5 for Cyrillic, chars/4 for Latin), aligned to segment boundaries, with 2 previous segments as CONTEXT.
