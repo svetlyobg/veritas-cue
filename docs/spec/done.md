@@ -108,6 +108,12 @@ Goal: make a recording reviewable like in a video editor. All visuals show **mea
 3. Face lane appears in the timeline only when enabled and `FaceCoverage ≥ 0.5`.
 4. **Face cam view**: a zoomed crop of the subject's face next to the program video (crop from the tracked face box, smoothed over 0.5 s), with EAR/blink, gaze and head-pose overlays drawn as simple markers. Rendered from OpenCV frames in a separate WPF `Image` (not inside VLC). Signal tracks for blink / gaze / head motion added to the M7.5 timeline.
 
+### M9 — Hardening & optional extras
+1. Manual `SubjectRanges` UI (drag on timeline) as override/fallback for diarization.
+2. Optional GPU runtimes (`-p:WhisperGpu=Cuda12|Vulkan`), `native/whisper.cpp/build-whisper.ps1`.
+3. Diarization quality: optional face↔speaker linking (active-speaker via mouth-landmark motion) so vision cues follow the subject when several faces are on screen.
+4. Performance pass: whisper threads = physical cores; vision sampling adaptive.
+
 ### M10 — Packaging & GitHub Release
 1. `dotnet publish src/VeritasCue.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:PublishReadyToRun=true -o publish/app` (single-file is NOT used: native DLLs and VLC plugins must stay as files).
 2. Same for Cli into `publish/app` (shared folder).
