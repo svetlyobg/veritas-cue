@@ -7,6 +7,9 @@
     <ApplicationIcon>Assets\veritascue.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="VeritasCue.App.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <Resource Include="Assets\veritascue.ico" />
   </ItemGroup>
   <ItemGroup>

@@ -5,20 +5,10 @@ using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Serilog;
-using VeritasCue.Acoustics;
 using VeritasCue.App.Services;
-using VeritasCue.App.ViewModels;
 using VeritasCue.App.Views;
 using VeritasCue.Core.Abstractions;
-using VeritasCue.Core.Fusion;
-using VeritasCue.Core.Pipeline;
-using VeritasCue.Core.Settings;
-using VeritasCue.Diarization;
-using VeritasCue.Llm;
-using VeritasCue.Media;
-using VeritasCue.Reporting;
 using VeritasCue.Transcription;
-using VeritasCue.Vision;
 
 namespace VeritasCue.App;
 
@@ -55,36 +45,7 @@ public partial class App : Application
             LibVLCSharp.Shared.Core.Initialize();
 
             HostApplicationBuilder builder = Host.CreateApplicationBuilder();
-            builder.Services.AddSerilog();
-            builder.Services.Configure<ToolOptions>(builder.Configuration.GetSection(ToolOptions.SectionName));
-            builder.Services.Configure<YtDlpOptions>(builder.Configuration.GetSection(YtDlpOptions.SectionName));
-            builder.Services.Configure<WhisperOptions>(builder.Configuration.GetSection(WhisperOptions.SectionName));
-            builder.Services.Configure<DiarizationOptions>(builder.Configuration.GetSection(DiarizationOptions.SectionName));
-            builder.Services.Configure<VisionOptions>(builder.Configuration.GetSection(VisionOptions.SectionName));
-            builder.Services.Configure<LlmOptions>(builder.Configuration.GetSection(LlmOptions.SectionName));
-
-            builder.Services.AddSingleton(_ => new JobStore());
-            builder.Services.AddVeritasMedia();
-            builder.Services.AddVeritasTranscription();
-            builder.Services.AddVeritasDiarization();
-            builder.Services.AddVeritasAcoustics();
-            builder.Services.AddVeritasVision();
-            builder.Services.AddVeritasLlm();
-            builder.Services.AddSingleton<CueFusionService>();
-            builder.Services.AddVeritasReporting();
-            builder.Services.AddSingleton<AnalysisPipeline>();
-
-            builder.Services.AddSingleton<SettingsStore>();
-            builder.Services.AddSingleton<DialogService>();
-            builder.Services.AddSingleton<PlayerViewModel>();
-            builder.Services.AddSingleton<TimelineViewModel>();
-            builder.Services.AddSingleton<TranscriptViewModel>();
-            builder.Services.AddSingleton<CueDetailViewModel>();
-            builder.Services.AddSingleton<SpeakersViewModel>();
-            builder.Services.AddSingleton<InspectorViewModel>();
-            builder.Services.AddSingleton<FaceCamViewModel>();
-            builder.Services.AddSingleton<ShellViewModel>();
-            builder.Services.AddSingleton<ShellWindow>();
+            builder.Services.AddVeritasCueApp(builder.Configuration);
 
             _host = builder.Build();
             await _host.StartAsync().ConfigureAwait(true);
